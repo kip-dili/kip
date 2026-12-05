@@ -1,10 +1,13 @@
 //! Case-ordered evaluation and overload dispatch.
+mod lowered;
 mod primitives;
 mod trace;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+
+use lowered::{Binding, Executable, ExecutableClause, Kind, Reference};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -68,7 +71,7 @@ enum Implementation {
     User {
         parameters: Vec<Parameter>,
         clauses: Vec<Clause>,
-        references: HashMap<*const Expression, PlannedReference>,
+        execution: Vec<ExecutableClause>,
     },
     Primitive,
     Constructor(Identifier),
@@ -220,27 +223,14 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 clauses,
                 ..
             } => {
-                let mut references = HashMap::new();
-                let locals = parameters
-                    .iter()
-                    .map(|parameter| &parameter.name.identifier)
-                    .collect();
-                for clause in &clauses {
-                    plan_clause(clause, &locals, &mut references);
-                }
-                for reference in references.values_mut() {
-                    if let PlannedReference::Global { slot, .. } = reference {
-                        *slot = self.global_sites;
-                        self.global_sites += 1;
-                    }
-                }
+                let execution = lowered::clauses(&clauses, &parameters, &mut self.global_sites);
                 self.register(Definition {
                     name: name.identifier,
                     arguments: parameters.iter().map(|param| param.ty.clone()).collect(),
                     implementation: Implementation::User {
                         parameters,
                         clauses,
-                        references,
+                        execution,
                     },
                 });
             }
@@ -271,7 +261,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 
     pub fn evaluate(&mut self, expression: &Expression) -> Result<RcValue> {
-        self.evaluate_in(expression, &Environment::new())
+        self.evaluate_in(&lowered::expression(expression), &Environment::new())
     }
 
     fn register(&mut self, definition: Definition) {
@@ -286,7 +276,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         options.insert(position, Rc::new(definition));
     }
 
-    fn evaluate_in(&mut self, expression: &Expression, context: &Environment) -> Result<RcValue> {
+    fn evaluate_in(&mut self, expression: &Executable, context: &Environment) -> Result<RcValue> {
         let flow = self.tail(expression, context)?;
         self.force(flow)
     }
@@ -298,20 +288,21 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         }
     }
 
-    fn tail(&mut self, expression: &Expression, environment: &Environment) -> Result<Flow> {
+    fn tail(&mut self, expression: &Executable, environment: &Environment) -> Result<Flow> {
         let span = expression.annotation.span;
         match &expression.kind {
-            ExpressionKind::Literal(literal) => Ok(Flow::Value(literal_value(literal.clone()))),
-            ExpressionKind::List(items) => {
+            Kind::Literal(literal) => Ok(Flow::Value(literal_value(literal.clone()))),
+            Kind::List(items) => {
                 let items = items
                     .iter()
                     .map(|item| self.evaluate_in(item, environment))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Flow::Value(list(items)))
             }
-            ExpressionKind::Ascribe(_, expression) => self.tail(expression, environment),
-            ExpressionKind::Reference { identifier, .. } => {
-                let value = self.resolve_reference(expression, environment)?;
+            Kind::Ascribe(expression) => self.tail(expression, environment),
+            Kind::Reference(reference) => {
+                let identifier = &reference.identifier;
+                let value = self.resolve_lowered(reference, span, environment)?;
                 let Value::Function(function) = value.as_ref() else {
                     return Ok(Flow::Value(value));
                 };
@@ -321,12 +312,9 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     Ok(Flow::Value(value))
                 }
             }
-            ExpressionKind::Apply {
-                function,
-                arguments,
-            } => {
-                let callee = if matches!(function.kind, ExpressionKind::Reference { .. }) {
-                    self.resolve_reference(function, environment)?
+            Kind::Apply(function, arguments) => {
+                let callee = if let Kind::Reference(reference) = &function.kind {
+                    self.resolve_lowered(reference, function.annotation.span, environment)?
                 } else {
                     self.evaluate_in(function, environment)?
                 };
@@ -344,9 +332,9 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             value,
                             cases: argument.grammatical_cases(),
                             flexible: match &argument.kind {
-                                ExpressionKind::Apply { .. } => true,
-                                ExpressionKind::Reference { .. } => {
-                                    self.is_local_reference(argument, environment)
+                                Kind::Apply(..) => true,
+                                Kind::Reference(reference) => {
+                                    matches!(reference.binding, Binding::Local(_))
                                 }
                                 _ => false,
                             },
@@ -355,67 +343,82 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     .collect::<Result<_>>()?;
                 select_call(closures, args, closures.name(), span)
             }
-            ExpressionKind::Bind { .. } => Err(EvalError {
+            Kind::Bind(..) => Err(EvalError {
                 span,
                 kind: EvalErrorKind::BindingOutsideSequence,
             }),
-            ExpressionKind::Sequence(first, second) => {
-                if let ExpressionKind::Bind { name, value } = &first.kind {
+            Kind::Sequence(first, second) => {
+                if let Kind::Bind(name, value) = &first.kind {
                     let value = self.evaluate_in(value, environment)?;
                     let mut child = environment.clone();
-                    child.insert(name.identifier.clone(), value);
+                    child.insert(name.clone(), value);
                     self.tail(second, &child)
                 } else {
                     self.evaluate_in(first, environment)?;
                     self.tail(second, environment)
                 }
             }
-            ExpressionKind::Match { scrutinee, clauses } => {
+            Kind::Match(scrutinee, clauses) => {
                 let subject = self.evaluate_in(scrutinee, environment)?;
-                let (body, bindings) =
-                    select_clause(clauses, Some(&subject), environment).ok_or(EvalError {
-                        span,
-                        kind: EvalErrorKind::NoMatchingClause,
-                    })?;
+                let (body, bindings) = select_clause(
+                    clauses.iter().map(|clause| (&clause.pattern, &clause.body)),
+                    Some(&subject),
+                    environment,
+                )
+                .ok_or(EvalError {
+                    span,
+                    kind: EvalErrorKind::NoMatchingClause,
+                })?;
                 self.tail(body, &bindings)
             }
         }
     }
 
-    fn resolve_reference(
+    fn resolve_lowered(
         &mut self,
-        expression: &Expression,
+        reference: &Reference,
+        span: Span,
         environment: &Environment,
     ) -> Result<RcValue> {
-        let ExpressionKind::Reference { identifier, .. } = &expression.kind else {
-            unreachable!("called only on references");
-        };
-        let span = expression.annotation.span;
-        match self.planned_reference(expression) {
-            Some(PlannedReference::Local(name)) => Ok(Rc::clone(&environment[name])),
-            Some(PlannedReference::Global { names, slot }) => {
+        match &reference.binding {
+            Binding::Local(name) => Ok(Rc::clone(&environment[name])),
+            Binding::Global { names, slot: None } => {
+                self.resolve_global(&reference.identifier, span, names)
+            }
+            Binding::Global {
+                names,
+                slot: Some(slot),
+            } => {
                 let slot = *slot;
                 if let Some(Some(value)) = self.cached_globals.get(slot) {
                     return Ok(Rc::clone(value));
                 }
-                let value = self.resolve_global(identifier, span, names)?;
+                let value = self.resolve_global(&reference.identifier, span, names)?;
                 if slot >= self.cached_globals.len() {
                     self.cached_globals.resize_with(slot + 1, || None);
                 }
                 self.cached_globals[slot] = Some(Rc::clone(&value));
                 Ok(value)
             }
-            None => {
-                if let Some(value) = environment.get(identifier) {
-                    return Ok(Rc::clone(value));
-                }
-                let names = reference_names(expression);
-                if let Some(value) = names.iter().skip(1).find_map(|name| environment.get(name)) {
-                    return Ok(Rc::clone(value));
-                }
-                self.resolve_global(identifier, span, &names)
-            }
         }
+    }
+
+    fn resolve_reference(
+        &self,
+        expression: &Expression,
+        environment: &Environment,
+    ) -> Result<RcValue> {
+        let identifier = expression
+            .reference_name()
+            .expect("resolution requires a reference");
+        if let Some(value) = environment.get(identifier) {
+            return Ok(Rc::clone(value));
+        }
+        let names = reference_names(expression);
+        if let Some(value) = names.iter().skip(1).find_map(|name| environment.get(name)) {
+            return Ok(Rc::clone(value));
+        }
+        self.resolve_global(identifier, expression.annotation.span, &names)
     }
 
     fn resolve_global(
@@ -453,27 +456,6 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         })))
     }
 
-    fn planned_reference(&self, expression: &Expression) -> Option<&PlannedReference> {
-        let Implementation::User { references, .. } =
-            &self.active_definition.as_ref()?.implementation
-        else {
-            return None;
-        };
-        references.get(&std::ptr::from_ref(expression))
-    }
-
-    fn is_local_reference(&self, expression: &Expression, environment: &Environment) -> bool {
-        match self.planned_reference(expression) {
-            Some(reference) => matches!(reference, PlannedReference::Local(_)),
-            None => {
-                !environment.is_empty()
-                    && reference_names(expression)
-                        .iter()
-                        .any(|name| environment.contains_key(name))
-            }
-        }
-    }
-
     fn invoke(&mut self, mut call: Call) -> Result<RcValue> {
         loop {
             let span = call.span;
@@ -496,15 +478,21 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 }
                 Implementation::User {
                     parameters,
-                    clauses,
+                    execution,
                     ..
                 } => {
                     let context = call.bindings(parameters);
-                    let (body, env) = select_clause(clauses, call.arguments.first(), &context)
-                        .ok_or(EvalError {
-                            span,
-                            kind: EvalErrorKind::NoMatchingClause,
-                        })?;
+                    let (body, env) = select_clause(
+                        execution
+                            .iter()
+                            .map(|clause| (&clause.pattern, &clause.body)),
+                        call.arguments.first(),
+                        &context,
+                    )
+                    .ok_or(EvalError {
+                        span,
+                        kind: EvalErrorKind::NoMatchingClause,
+                    })?;
                     let previous = self.active_definition.replace(Rc::clone(&call.function));
                     let next = self.tail(body, &env);
                     self.active_definition = previous;
@@ -518,101 +506,18 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 }
 
-#[derive(Debug)]
-enum PlannedReference {
-    Local(Identifier),
-    Global { names: Vec<Identifier>, slot: usize },
-}
-
-fn plan_clause<'a>(
-    clause: &'a Clause,
-    locals: &HashSet<&'a Identifier>,
-    references: &mut HashMap<*const Expression, PlannedReference>,
-) {
-    fn bind<'a>(pattern: &'a Pattern, locals: &mut HashSet<&'a Identifier>) {
-        match &pattern.kind {
-            PatternKind::Variable(name) => {
-                locals.insert(name);
-            }
-            PatternKind::Constructor(_, patterns) | PatternKind::List(patterns) => {
-                for pattern in patterns {
-                    bind(pattern, locals);
-                }
-            }
-            PatternKind::Literal(_) | PatternKind::Wildcard => {}
-        }
-    }
-    let mut locals = locals.clone();
-    bind(&clause.pattern, &mut locals);
-    plan_expression(&clause.body, &locals, references);
-}
-
-fn plan_expression<'a>(
-    expression: &'a Expression,
-    locals: &HashSet<&'a Identifier>,
-    references: &mut HashMap<*const Expression, PlannedReference>,
-) {
-    match &expression.kind {
-        ExpressionKind::Reference { .. } => {
-            let names = reference_names(expression);
-            let reference = match names.iter().find(|name| locals.contains(name)) {
-                Some(name) => PlannedReference::Local(name.clone()),
-                None => PlannedReference::Global { names, slot: 0 },
-            };
-            // Function bodies live in the immutable Vec and Box allocations owned
-            // by the definition. The address is only used as a lookup key.
-            references.insert(std::ptr::from_ref(expression), reference);
-        }
-        ExpressionKind::Apply {
-            function,
-            arguments,
-        } => {
-            plan_expression(function, locals, references);
-            for argument in arguments {
-                plan_expression(argument, locals, references);
-            }
-        }
-        ExpressionKind::List(items) => {
-            for item in items {
-                plan_expression(item, locals, references);
-            }
-        }
-        ExpressionKind::Bind { value, .. } | ExpressionKind::Ascribe(_, value) => {
-            plan_expression(value, locals, references);
-        }
-        ExpressionKind::Sequence(first, second) => {
-            plan_expression(first, locals, references);
-            if let ExpressionKind::Bind { name, .. } = &first.kind {
-                let mut locals = locals.clone();
-                locals.insert(&name.identifier);
-                plan_expression(second, &locals, references);
-            } else {
-                plan_expression(second, locals, references);
-            }
-        }
-        ExpressionKind::Match { scrutinee, clauses } => {
-            plan_expression(scrutinee, locals, references);
-            for clause in clauses {
-                plan_clause(clause, locals, references);
-            }
-        }
-        ExpressionKind::Literal(_) => {}
-    }
-}
-
-fn select_clause<'a, 'env>(
-    clauses: &'a [Clause],
+fn select_clause<'a, 'env, T: 'a>(
+    mut clauses: impl Iterator<Item = (&'a Pattern, &'a T)>,
     subject: Option<&RcValue>,
     environment: &'env Environment,
-) -> Option<(&'a Expression, Cow<'env, Environment>)> {
-    clauses.iter().find_map(|clause| {
-        if matches!(clause.pattern.kind, PatternKind::Wildcard) {
-            return Some((&clause.body, Cow::Borrowed(environment)));
+) -> Option<(&'a T, Cow<'env, Environment>)> {
+    clauses.find_map(|(pattern, body)| {
+        if matches!(pattern.kind, PatternKind::Wildcard) {
+            return Some((body, Cow::Borrowed(environment)));
         }
         let subject = subject?;
         let mut bindings = environment.clone();
-        match_pattern(&clause.pattern, subject, &mut bindings)
-            .then_some((&clause.body, Cow::Owned(bindings)))
+        match_pattern(pattern, subject, &mut bindings).then_some((body, Cow::Owned(bindings)))
     })
 }
 

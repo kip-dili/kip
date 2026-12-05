@@ -226,7 +226,11 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             && let Some(subject) = reference_names(scrutinee)
                 .iter()
                 .find_map(|name| context.get(name))
-            && let Some((body, bindings)) = select_clause(clauses, Some(subject), &context)
+            && let Some((body, bindings)) = select_clause(
+                clauses.iter().map(|clause| (&clause.pattern, &clause.body)),
+                Some(subject),
+                &context,
+            )
         {
             if let Cow::Owned(bindings) = bindings {
                 context = bindings;
