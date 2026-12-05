@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod argument_buffer;
 pub mod ast;
 mod cache;
 mod case_order;

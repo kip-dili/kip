@@ -228,23 +228,23 @@ for source-relative file operations. Add import directories with `-I DIR`,
 skip the automatic prelude with `--no-prelude`, or select diagnostic
 language with `--lang tr|en`.
 
-`--emit=rust` and `--emit=standalone-rust` write the same self-contained
-Rust source that `kipc` uses to build executables. The generated source
-builds with `rustc` and the Rust standard library. Imports and type checking
-run in `kipc` before emission.
+`--emit=rust`, `--emit=standalone-rust`, and `--emit=typed-rust` write the
+same Rust source that `kipc` uses to build executables. Imports and type
+checking run before emission. The generated source uses the Rust standard
+library and contains program-specific types, functions, and overload branches.
 
-`kipc` generates typed bodies for pure scalar functions when the compiler can
-verify their argument order, overload choices, and result type. These bodies
-run after the program finishes registering definitions.
+`kipc` specializes pure scalar functions when it can verify the overload,
+argument order, and result type. Applications whose winner depends on the
+values supplied at run time use generated dispatch.
 
 ```bash
-target/release/kipc --emit=standalone-rust -o dpll.rs tests/succeed/dpll.kip
+target/release/kipc --emit=rust -o dpll.rs tests/succeed/dpll.kip
 rustc --edition=2024 -O dpll.rs -o dpll
 ./dpll
 ```
 
-Use `--emit=typed-rust` for the experimental backend that specializes a
-subset of Kip, including the DPLL solver, to typed Rust calls and closures.
+Use `--emit=direct-rust` to benchmark the experimental direct backend
+on programs it supports, including the DPLL solver.
 
 `KIPC_RUSTC` selects the Rust compiler for executable builds. By default
 `kipc` uses the toolchain that built it, or `rustc` on `PATH`.

@@ -1,0 +1,737 @@
+//! Emit residual dispatch for values whose runtime layouts remain ambiguous.
+//!
+//! Compile-time lookup produces the program's Rust types, functions and
+//! numeric call tables.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+
+use crate::ast::{
+    Case, Clause, Expression, ExpressionKind, Identifier, Pattern, PatternKind, Statement,
+};
+use crate::engine::{BUILTIN_ROOT, Language, SourceStatement};
+use crate::names::{infinitive_stem, reference_names};
+use crate::runtime::ArgumentSyntax;
+
+use super::Result;
+use super::dispatch::{Binding, Catalog, DefinitionId, DefinitionKind, EpochBinding};
+use super::dynamic_lookup::{LookupId, LookupTable, Target};
+use super::dynamic_primitives::{self, Constructors};
+use super::dynamic_values::{self, Layouts};
+use super::static_calls::StaticCalls;
+
+type Locals = HashMap<Identifier, String>;
+
+enum PlannedLookup {
+    Fixed(Target),
+    Epoch(LookupId),
+}
+
+pub(in crate::compiler) fn rust(
+    prelude: &[SourceStatement],
+    input: &[SourceStatement],
+    entry: &Path,
+    language: Language,
+) -> Result<String> {
+    let units: Vec<_> = prelude.iter().chain(input).collect();
+    let (scalars, scalar_units) = super::elaborate(prelude, input)
+        .and_then(|checked| super::certified_scalars(&units, &checked))
+        .unwrap_or_default();
+    let last_declaration = units
+        .iter()
+        .rposition(|unit| {
+            matches!(
+                unit.statement,
+                Statement::Value { .. }
+                    | Statement::Function { .. }
+                    | Statement::PrimitiveFunction { .. }
+                    | Statement::Type { .. }
+            )
+        })
+        .unwrap_or_default();
+    let mut compiler = Compiler {
+        units: &units,
+        catalog: Catalog::new(&units),
+        layouts: Layouts::collect(&units),
+        lookup: LookupTable::default(),
+        static_calls: StaticCalls::default(),
+        scalar_units,
+        scalar_used: false,
+        last_declaration,
+        local: 0,
+        active: None,
+        epoch: 0,
+    };
+    let mut source = super::program_header(entry, language);
+    source.push_str("\nmod argument_buffer {\n");
+    source.push_str(include_str!("../../argument_buffer.rs"));
+    source.push_str("\n}\n");
+    source.push_str(include_str!("dynamic_support.rs"));
+    compiler.layouts.emit(&mut source);
+    let main = compiler.entry(&mut source);
+    compiler.definitions(&mut source)?;
+    if compiler.scalar_used {
+        source.push_str(&scalars);
+    }
+    compiler.lookup.emit(&mut source);
+    source.push_str(&main);
+    Ok(source)
+}
+
+struct Compiler<'a> {
+    units: &'a [&'a SourceStatement],
+    catalog: Catalog<'a>,
+    layouts: Layouts,
+    lookup: LookupTable,
+    static_calls: StaticCalls,
+    scalar_units: BTreeSet<usize>,
+    scalar_used: bool,
+    last_declaration: usize,
+    local: usize,
+    active: Option<DefinitionId>,
+    epoch: usize,
+}
+
+impl Compiler<'_> {
+    fn entry(&mut self, output: &mut String) -> String {
+        let mut body = String::from("fn main() {\n");
+        let mut values = Vec::new();
+        let mut source_ids = HashMap::new();
+        for (unit, source) in self.units.iter().enumerate() {
+            let (expression, initialize) = match &source.statement {
+                Statement::Value { value, .. } => (value, true),
+                Statement::Expression(expression) => (expression, false),
+                _ => continue,
+            };
+            self.epoch = unit;
+            let file = source_ids.entry(source.path.as_ref()).or_insert_with(|| {
+                let path = source.path.to_string_lossy();
+                let data = source.path.as_os_str().as_bytes();
+                writeln!(
+                    output,
+                    "const FILE_{unit}: (&str, &str) = ({path:?}, {:?});",
+                    source.source
+                )
+                .unwrap();
+                let data = if source.path.starts_with(BUILTIN_ROOT) {
+                    &[][..]
+                } else {
+                    data
+                };
+                writeln!(output, "const PATH_{unit}: &[u8] = &{data:?};").unwrap();
+                unit
+            });
+            writeln!(body,
+                "CURRENT_SOURCE.with(|s| s.set((FILE_{file}, {unit})));\n\
+                 let source_file = std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(PATH_{file}));"
+            ).unwrap();
+            let value = self.evaluate(expression, &Locals::new());
+            if initialize {
+                values.push(unit);
+                writeln!(output, "std::thread_local! {{ static VALUE_{unit}: std::cell::OnceCell<Datum> = const {{ std::cell::OnceCell::new() }}; }}").unwrap();
+                writeln!(
+                    body,
+                    "VALUE_{unit}.with(|cell| assert!(cell.set({value}).is_ok()));"
+                )
+                .unwrap();
+            } else {
+                writeln!(body, "let _ = {value};").unwrap();
+            }
+        }
+        body.push_str("}\n");
+        output.push_str("fn get_value(unit: usize) -> Datum {\nmatch unit {\n");
+        for unit in values {
+            writeln!(
+                output,
+                "{unit} => VALUE_{unit}.with(|cell| cell.get().unwrap().clone()),"
+            )
+            .unwrap();
+        }
+        output.push_str("_ => unreachable!(),\n}\n}\n");
+        body
+    }
+
+    fn definitions(&mut self, output: &mut String) -> Result<()> {
+        let mut definitions = BTreeSet::new();
+        loop {
+            let discovered: BTreeSet<_> =
+                self.lookup.families().iter().flatten().copied().collect();
+            let pending: Vec<_> = discovered.difference(&definitions).copied().collect();
+            if pending.is_empty() {
+                break;
+            }
+            for &id in &pending {
+                if self.catalog.definition(id).kind == DefinitionKind::Function {
+                    self.user_body(output, id);
+                }
+            }
+            definitions.extend(pending);
+        }
+        let keys: BTreeMap<_, _> = definitions
+            .iter()
+            .enumerate()
+            .map(|(key, &id)| (id, key))
+            .collect();
+        output.push_str("const DEFINITIONS: &[DefinitionInfo] = &[\n");
+        for id in &definitions {
+            let value = self.catalog.definition(*id);
+            writeln!(
+                output,
+                "DefinitionInfo {{ name: {:?}, arity: {}, constructor: {} }},",
+                value.name.to_string(),
+                value.domains.len(),
+                value.kind == DefinitionKind::Constructor,
+            )
+            .unwrap();
+        }
+        output.push_str(
+            "];\nfn family_choices(family: usize) -> &'static [usize] {\nmatch family {\n",
+        );
+        for (family, ids) in self.lookup.families().iter().enumerate() {
+            let ids = ids.iter().map(|id| keys[id]).collect::<Vec<_>>();
+            writeln!(output, "{family} => &{ids:?},").unwrap();
+        }
+        let count = self.lookup.families().len();
+        writeln!(output, "_ => unreachable!(),\n}}\n}}\n\
+            fn new_callable(family: usize) -> Datum {{\n\
+            std::thread_local! {{ static SAVED: [Rc<Saved>; {count}] = std::array::from_fn(|family| Rc::new(Saved {{ family, viable: None, captured: Vec::new() }})); }}\n\
+            SAVED.with(|saved| Datum::Callable(saved[family].clone()))\n}}\n").unwrap();
+        let constructors = Constructors {
+            boolean: "Datum::boolean",
+            unit: "Datum::unit",
+            optional: "Datum::optional",
+            list: "Datum::list",
+            pair: "Datum::pair",
+        };
+        let mut entry = String::from(
+            "fn enter(source_file: &std::path::Path, id: usize, args: ArgumentBuffer<Datum>, site: usize) -> Outcome {\nmatch id {\n",
+        );
+        let mut scores = String::from(
+            "fn score(id: usize, args: &[Supplied], order: &mut [usize]) -> Option<u32> {\nmatch id {\n",
+        );
+        let mut letters = false;
+        for (&id, &key) in &keys {
+            let definition = self.catalog.definition(id);
+            match definition.kind {
+                DefinitionKind::Function => {
+                    writeln!(entry, "{key} => body_{}(source_file, args, site),", id.unit).unwrap();
+                }
+                DefinitionKind::Primitive => {
+                    let name = definition.name;
+                    let body =
+                        dynamic_primitives::body(name, definition.domains.len(), &constructors)?;
+                    letters |= matches!(name.name.as_ref(), "harflik" | "harf-rakamlık");
+                    writeln!(output, "fn primitive_{key}(source_file: &std::path::Path, args: ArgumentBuffer<Datum>, site: usize) -> Datum {{\n{body}\n}}").unwrap();
+                    writeln!(
+                        entry,
+                        "{key} => Outcome::Return(primitive_{key}(source_file, args, site)),"
+                    )
+                    .unwrap();
+                }
+                DefinitionKind::Constructor => {
+                    let value = self.layouts.construct(self.layouts.tag(id), "args");
+                    writeln!(entry, "{key} => Outcome::Return({value}),").unwrap();
+                }
+            }
+            self.score_function(output, &mut scores, id, key);
+        }
+        entry.push_str("_ => unreachable!(),\n}\n}\n");
+        scores.push_str("_ => unreachable!(),\n}\n}\n");
+        output.push_str(&entry);
+        output.push_str(&scores);
+        self.static_calls
+            .emit(output, &keys, &self.catalog, &self.layouts);
+        if letters {
+            output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
+            crate::runtime::emit::letter_ranges(output);
+            output.push_str("];\n");
+        }
+        Ok(())
+    }
+
+    fn score_function(
+        &self,
+        output: &mut String,
+        dispatch: &mut String,
+        id: DefinitionId,
+        key: usize,
+    ) {
+        let definition = self.catalog.definition(id);
+        let domains: Vec<_> = definition
+            .domains
+            .iter()
+            .map(|parameter| parameter.annotation.case as u8)
+            .collect();
+        writeln!(dispatch, "{key} => score_{key}(args, order),").unwrap();
+        writeln!(
+            output,
+            "fn score_{key}(args: &[Supplied], order: &mut [usize]) -> Option<u32> {{"
+        )
+        .unwrap();
+        output.push_str("let compatible = |slot, value: &Datum| match slot {\n");
+        for (slot, parameter) in definition.domains.iter().enumerate() {
+            writeln!(
+                output,
+                "{slot} => {},",
+                self.layouts.shape_test(parameter, "value")
+            )
+            .unwrap();
+        }
+        output.push_str("_ => false,\n};\n");
+        writeln!(output,
+            "let score = case_order::arrange(&{domains:?}, args, order, |case| *case, |arg| arg.syntax, |slot, _, _, arg| compatible(slot, &arg.value));"
+        ).unwrap();
+        if definition.kind == DefinitionKind::Constructor {
+            writeln!(output, "score.or_else(|| {{\n\
+                if args.len() != {} || !args.iter().enumerate().all(|(slot, arg)| compatible(slot, &arg.value)) {{ return None; }}\n\
+                for (index, slot) in order.iter_mut().enumerate() {{ *slot = index; }}\n\
+                Some(8)\n}})\n}}", domains.len()).unwrap();
+        } else {
+            output.push_str("score\n}\n");
+        }
+    }
+
+    fn user_body(&mut self, output: &mut String, id: DefinitionId) {
+        let Statement::Function {
+            parameters,
+            clauses,
+            ..
+        } = &self.units[id.unit].statement
+        else {
+            unreachable!()
+        };
+        self.active = Some(id);
+        let mut locals = Locals::new();
+        let names: Vec<_> = parameters
+            .iter()
+            .map(|parameter| {
+                let local = self.local();
+                locals.insert(parameter.name.identifier.clone(), local.clone());
+                local
+            })
+            .collect();
+        let body = self.branches(clauses, names.first().map(String::as_str), &locals, "site");
+        let scalar = if self.scalar_units.contains(&id.unit) {
+            self.scalar_used = true;
+            format!(
+                "if evaluation_epoch() > {} && let Some(result) = direct_scalar::try_{}(&args) {{ return Outcome::Return(result); }}\n",
+                self.last_declaration, id.unit,
+            )
+        } else {
+            String::new()
+        };
+        writeln!(
+            output,
+            "fn body_{}(source_file: &std::path::Path, args: ArgumentBuffer<Datum>, site: usize) -> Outcome {{\n\
+             {scalar}\
+             let [{}] = args.into_array::<{}>();\n\
+             {body}\n}}", id.unit, names.join(", "), parameters.len(),
+        ).unwrap();
+        self.active = None;
+    }
+
+    fn evaluate(&mut self, expression: &Expression, locals: &Locals) -> String {
+        match &expression.kind {
+            ExpressionKind::Literal(value) => dynamic_values::literal(value),
+            ExpressionKind::List(items) => {
+                let values = items
+                    .iter()
+                    .map(|item| self.evaluate(item, locals))
+                    .collect::<Vec<_>>();
+                format!("Datum::list(vec![{}])", values.join(", "))
+            }
+            ExpressionKind::Ascribe(_, value) => self.evaluate(value, locals),
+            _ => format!("force(source_file, {})", self.tail(expression, locals)),
+        }
+    }
+
+    fn tail(&mut self, expression: &Expression, locals: &Locals) -> String {
+        let start = expression.annotation.span.start;
+        match &expression.kind {
+            ExpressionKind::Literal(_) | ExpressionKind::List(_) => {
+                format!("Outcome::Return({})", self.evaluate(expression, locals))
+            }
+            ExpressionKind::Ascribe(_, value) => self.tail(value, locals),
+            ExpressionKind::Reference { identifier, .. } => {
+                if let Some(call) = self.static_bare(expression, locals) {
+                    return call;
+                }
+                let value = self.reference(expression, locals);
+                if infinitive_stem(&identifier.name).is_some() {
+                    return format!("Outcome::Return({value})");
+                }
+                let instrumental = expression.annotation.case == Case::Instrumental;
+                format!(
+                    "match {value} {{ Datum::Callable(saved) if saved.evaluates_bare({instrumental}) => dispatch(saved, ArgumentBuffer::Empty, {start}), value => Outcome::Return(value) }}"
+                )
+            }
+            ExpressionKind::Apply {
+                function,
+                arguments,
+            } => {
+                if let Some(call) = self.static_application(function, arguments, locals, start) {
+                    return call;
+                }
+                let callee = if function.reference_name().is_some() {
+                    self.reference(function, locals)
+                } else {
+                    self.evaluate(function, locals)
+                };
+                let supplied = arguments.iter().map(|argument| {
+                    let value = self.evaluate(argument, locals);
+                    let syntax = ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name));
+                    format!("Supplied {{ value: {value}, syntax: Syntax {{ primary: {}, available: {}, flexible: {} }} }}",
+                        syntax.primary(), syntax.available(), syntax.flexible(),
+                    )
+                }).collect::<Vec<_>>().join(", ");
+                format!(
+                    "{{\nlet Datum::Callable(saved) = {callee} else {{ fail_expected_function({start}) }};\n\
+                         dispatch(saved, ArgumentBuffer::collect([{supplied}].into_iter()), {start})\n}}"
+                )
+            }
+            ExpressionKind::Sequence(first, second) => {
+                if let ExpressionKind::Bind { name, value } = &first.kind {
+                    let value = self.evaluate(value, locals);
+                    let binding = self.local();
+                    let mut locals = locals.clone();
+                    locals.insert(name.identifier.clone(), binding.clone());
+                    let next = self.tail(second, &locals);
+                    format!("{{\nlet {binding} = {value};\n{next}\n}}")
+                } else {
+                    let first = self.evaluate(first, locals);
+                    let second = self.tail(second, locals);
+                    format!("{{\nlet _ = {first};\n{second}\n}}")
+                }
+            }
+            ExpressionKind::Match { scrutinee, clauses } => {
+                let value = self.evaluate(scrutinee, locals);
+                let name = self.local();
+                let branches = self.branches(clauses, Some(&name), locals, &start.to_string());
+                format!("{{\nlet {name} = {value};\n{branches}\n}}")
+            }
+            ExpressionKind::Bind { .. } => format!("fail_binding({start})"),
+        }
+    }
+
+    fn reference(&mut self, expression: &Expression, locals: &Locals) -> String {
+        let identifier = expression.reference_name().unwrap();
+        if let Some(local) = reference_names(expression)
+            .iter()
+            .find_map(|name| locals.get(name))
+        {
+            return format!("{local}.clone()");
+        }
+        let offset = expression.annotation.span.start;
+        let name = identifier.to_string();
+        match self.plan_lookup(expression) {
+            PlannedLookup::Fixed(Target::Unknown) => format!("fail_unknown({offset}, {name:?})"),
+            PlannedLookup::Fixed(Target::Value(unit)) => format!("get_value({unit})"),
+            PlannedLookup::Fixed(Target::Family(family)) => format!("new_callable({})", family.0),
+            PlannedLookup::Epoch(lookup) => format!(
+                "resolve(lookup_{}(evaluation_epoch()), {offset}, {name:?})",
+                lookup.0,
+            ),
+        }
+    }
+
+    fn plan_lookup(&mut self, expression: &Expression) -> PlannedLookup {
+        let Some(active) = self.active else {
+            let binding = self.catalog.resolve(expression, self.epoch, None);
+            return PlannedLookup::Fixed(self.lookup_target(binding));
+        };
+        let ranges = self
+            .catalog
+            .epoch_ranges(expression, Some(active))
+            .into_iter()
+            .filter_map(|mut arm| {
+                arm.epochs.start = arm.epochs.start.max(active.unit + 1);
+                arm.epochs.end = arm.epochs.end.min(self.units.len());
+                self.units
+                    .get(arm.epochs.clone())?
+                    .iter()
+                    .any(|unit| {
+                        matches!(
+                            unit.statement,
+                            Statement::Value { .. } | Statement::Expression(_)
+                        )
+                    })
+                    .then_some(arm)
+            })
+            .collect::<Vec<EpochBinding>>();
+        let Some(first) = ranges.first() else {
+            return PlannedLookup::Fixed(Target::Unknown);
+        };
+        if ranges.iter().all(|arm| arm.binding == first.binding) {
+            PlannedLookup::Fixed(self.lookup_target(first.binding.clone()))
+        } else {
+            PlannedLookup::Epoch(self.lookup.intern_ranges(ranges))
+        }
+    }
+
+    fn lookup_target(&mut self, binding: Binding) -> Target {
+        match binding {
+            Binding::Unknown => Target::Unknown,
+            Binding::Value(unit) => Target::Value(unit),
+            Binding::Functions(candidates) => {
+                Target::Family(self.lookup.intern_family(&candidates))
+            }
+        }
+    }
+
+    fn global_families(
+        &mut self,
+        expression: &Expression,
+        locals: &Locals,
+    ) -> Option<(Option<LookupId>, Vec<usize>)> {
+        expression.reference_name()?;
+        if reference_names(expression)
+            .iter()
+            .any(|name| locals.contains_key(name))
+        {
+            return None;
+        }
+        match self.plan_lookup(expression) {
+            PlannedLookup::Fixed(Target::Family(family)) => Some((None, vec![family.0])),
+            PlannedLookup::Fixed(_) => None,
+            PlannedLookup::Epoch(lookup) => {
+                let families = self
+                    .lookup
+                    .arms(lookup)
+                    .iter()
+                    .map(|arm| match arm.target {
+                        Target::Family(family) => Some(family.0),
+                        _ => None,
+                    })
+                    .collect::<Option<BTreeSet<_>>>()?;
+                (!families.is_empty()).then(|| (Some(lookup), families.into_iter().collect()))
+            }
+        }
+    }
+
+    fn static_application(
+        &mut self,
+        callee: &Expression,
+        arguments: &[Expression],
+        locals: &Locals,
+        site: usize,
+    ) -> Option<String> {
+        let (lookup, families) = self.global_families(callee, locals)?;
+        let syntax: Vec<_> = arguments
+            .iter()
+            .map(|argument| {
+                ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name))
+            })
+            .collect();
+        let mut plans = Vec::new();
+        for family in families {
+            let candidates = &self.lookup.families()[family];
+            let plan = self.static_calls.intern(
+                family,
+                candidates,
+                &syntax,
+                &self.catalog,
+                &self.layouts,
+            )?;
+            plans.push((family, plan));
+        }
+        let arguments = arguments
+            .iter()
+            .map(|argument| self.evaluate(argument, locals))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let Some(lookup) = lookup else {
+            return Some(format!(
+                "static_call_{}(source_file, [{arguments}], {site})",
+                plans[0].1
+            ));
+        };
+        let name = callee.reference_name()?.to_string();
+        let start = callee.annotation.span.start;
+        let mut code = format!(
+            "{{\nlet LookupTarget::Family(family) = lookup_{}(evaluation_epoch()) else {{ fail_unknown({start}, {name:?}) }};\n\
+             let args = [{arguments}];\nmatch family {{\n",
+            lookup.0,
+        );
+        for (family, plan) in plans {
+            writeln!(
+                code,
+                "{family} => static_call_{plan}(source_file, args, {site}),"
+            )
+            .unwrap();
+        }
+        code.push_str("_ => unreachable!(),\n}\n}");
+        Some(code)
+    }
+
+    fn static_bare(&mut self, reference: &Expression, locals: &Locals) -> Option<String> {
+        let (lookup, families) = self.global_families(reference, locals)?;
+        let name = reference.reference_name()?;
+        let force = infinitive_stem(&name.name).is_none();
+        let instrumental = reference.annotation.case == Case::Instrumental;
+        let name = name.to_string();
+        let site = reference.annotation.span.start;
+        let mut code = if let Some(lookup) = lookup {
+            format!(
+                "{{\nlet LookupTarget::Family(family) = lookup_{}(evaluation_epoch()) else {{ fail_unknown({site}, {name:?}) }};\nmatch family {{\n",
+                lookup.0,
+            )
+        } else {
+            String::new()
+        };
+        for family in families {
+            let candidates = &self.lookup.families()[family];
+            let evaluates = force
+                && candidates.iter().any(|&id| {
+                    let definition = self.catalog.definition(id);
+                    definition.domains.is_empty()
+                        && (!instrumental || definition.kind == DefinitionKind::Constructor)
+                });
+            let result = if evaluates {
+                let plan = self.static_calls.intern(
+                    family,
+                    candidates,
+                    &[],
+                    &self.catalog,
+                    &self.layouts,
+                )?;
+                format!("static_call_{plan}(source_file, [], {site})")
+            } else {
+                format!("Outcome::Return(new_callable({family}))")
+            };
+            if lookup.is_none() {
+                return Some(result);
+            }
+            writeln!(code, "{family} => {result},").unwrap();
+        }
+        code.push_str("_ => unreachable!(),\n}\n}");
+        Some(code)
+    }
+
+    fn branches(
+        &mut self,
+        clauses: &[Clause],
+        subject: Option<&str>,
+        locals: &Locals,
+        site: &str,
+    ) -> String {
+        let mut output = String::new();
+        for clause in clauses {
+            let mut locals = locals.clone();
+            let mut tests = Vec::new();
+            let mut captures = String::new();
+            if let Some(subject) = subject {
+                let subject = format!("&{subject}");
+                self.pattern(
+                    &clause.pattern,
+                    &subject,
+                    &mut locals,
+                    &mut tests,
+                    &mut captures,
+                );
+            } else if !matches!(clause.pattern.kind, PatternKind::Wildcard) {
+                continue;
+            }
+            if tests.iter().any(|condition| condition == "false") {
+                continue;
+            }
+            let body = self.tail(&clause.body, &locals);
+            if tests.is_empty() {
+                writeln!(output, "{{\n{captures}{body}\n}}").unwrap();
+                return output;
+            }
+            writeln!(
+                output,
+                "if {} {{\n{captures}{body}\n}} else",
+                tests.join(" &&\n")
+            )
+            .unwrap();
+        }
+        writeln!(output, "{{ fail_no_matching_clause({site}) }}").unwrap();
+        output
+    }
+
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        subject: &str,
+        locals: &mut Locals,
+        tests: &mut Vec<String>,
+        captures: &mut String,
+    ) {
+        match &pattern.kind {
+            PatternKind::Wildcard => {}
+            PatternKind::Variable(name) => {
+                let local = self.local();
+                writeln!(captures, "let {local} = (*{subject}).clone();").unwrap();
+                locals.insert(name.clone(), local);
+            }
+            PatternKind::Literal(value) => {
+                let (variant, _) = dynamic_values::primitive_layout(value.primitive_type());
+                let value = super::emit::literal(value);
+                tests.push(format!(
+                    "matches!({subject}, Datum::{variant}(actual) if *actual == {value})"
+                ));
+            }
+            PatternKind::Constructor(name, children) => {
+                let cases = children
+                    .iter()
+                    .map(|child| child.annotation.case)
+                    .collect::<Vec<_>>();
+                let layouts = self.layouts.pattern_layouts(name, &cases);
+                if layouts.is_empty() {
+                    tests.push("false".to_owned());
+                    return;
+                }
+                let node = self.local();
+                tests.push(format!("let Some({node}) = ({subject}).node()"));
+                if children.is_empty() {
+                    let choices = layouts
+                        .iter()
+                        .map(|(tag, _)| tag.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    tests.push(format!("matches!({node}.tag, {choices})"));
+                    return;
+                }
+                let variables: Vec<_> = children.iter().map(|_| self.local()).collect();
+                let mut projection = format!(
+                    "let Some([{}]) = (match {node}.tag {{",
+                    variables.join(", ")
+                );
+                for (tag, fields) in layouts {
+                    let fields = fields
+                        .iter()
+                        .map(|field| format!("&{node}.fields[{field}]"))
+                        .collect::<Vec<_>>();
+                    write!(projection, "{tag} => Some([{}]),", fields.join(", ")).unwrap();
+                }
+                projection.push_str("_ => None })");
+                tests.push(projection);
+                for (child, variable) in children.iter().zip(variables) {
+                    self.pattern(child, &variable, locals, tests, captures);
+                }
+            }
+            PatternKind::List(children) => {
+                let mut rest = subject.to_owned();
+                for child in children {
+                    let node = self.local();
+                    let first = self.local();
+                    let tail = self.local();
+                    tests.push(format!("let Some({node}) = ({rest}).node() && {node}.cons"));
+                    tests.push(format!("let [{first}, {tail}] = {node}.fields"));
+                    self.pattern(child, &first, locals, tests, captures);
+                    rest = tail;
+                }
+                tests.push(format!("({rest}).node().is_some_and(|node| node.empty)"));
+            }
+        }
+    }
+
+    fn local(&mut self) -> String {
+        let local = self.local;
+        self.local += 1;
+        format!("local_{local}")
+    }
+}

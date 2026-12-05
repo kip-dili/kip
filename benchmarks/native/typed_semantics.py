@@ -22,6 +22,8 @@ class Case:
     stdout: bytes
     stderr_contains: bytes = b""
     argv: tuple[str, ...] = ()
+    no_prelude: bool = False
+    modules: tuple[tuple[str, str], ...] = ()
 
     @property
     def entry(self):
@@ -246,6 +248,99 @@ dene.
     )
 
 
+def nested_cases():
+    yield Case(
+        "partial-local-dative",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (o tam-sayıya) (özel-sonuç tam-sayısı),
+  ((bunla 100'ün çarpımıyla) (şunla 10'un çarpımının) toplamıyla) onun toplamıdır.
+
+(bu tam-sayıya) (iş tam-sayının tam-sayının tam-sayının tam-sayısıyla) (ek-uygulayış tam-sayının tam-sayının tam-sayısı),
+  buna işidir.
+
+(2'yle 1'in (3'e özel-sonuçla ek-uygulayışını)) yaz.
+""",
+        b"123\n",
+    )
+    yield Case(
+        "independent-empty-lists",
+        """\
+(bu tam-sayı listesinin) (şu tam-sayı listesiyle) (işaret tam-sayısı), 11.
+(bu dizge listesinin) (şu tam-sayı listesiyle) (işaret tam-sayısı), 22.
+(bu tam-sayı listesinin) (şu dizge listesiyle) (işaret tam-sayısı), 33.
+(bu dizge listesinin) (şu dizge listesiyle) (işaret tam-sayısı), 44.
+
+(bu tam-sayı listesinin) (şu tam-sayı listesiyle) (çağırış tam-sayısı),
+  bunun şuyla işaretidir.
+
+(boşun boşla çağırışını) yaz.
+([1]'in boşla çağırışını) yaz.
+(boşun [2]'yle çağırışını) yaz.
+([1]'in [2]'yle çağırışını) yaz.
+""",
+        b"44\n33\n22\n11\n",
+    )
+    yield Case(
+        "branch-closure-families",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (işaret tam-sayısı), bu.
+(bu tam-sayının) (şu dizgeyle) (işaret tam-sayısı), bunla 10'un toplamıdır.
+
+eski, 1'in işaretidir.
+yeni, 2'nin işaretidir.
+
+(bu doğruluğun) (seçiş dizgenin tam-sayısı),
+  bu doğruysa, eski;
+  yanlışsa, yeni.
+
+("a"yla (doğrunun seçişini)) yaz.
+("a"yla (yanlışın seçişini)) yaz.
+""",
+        b"11\n12\n",
+    )
+    yield Case(
+        "late-prelude-constructor",
+        """\
+(bu doğruluğun) (işaret tam-sayısı),
+  bu doğruysa, 11;
+  yanlışsa, 22.
+
+(doğrunun işaretini) yaz.
+
+Bir renk ya doğru olabilir.
+(bu rengin) (işaret tam-sayısı), 33.
+(doğrunun işaretini) yaz.
+
+(yanlışın tersinin işaretini) yaz.
+""",
+        b"11\n33\n33\n",
+    )
+    yield Case(
+        "explicit-module-no-prelude",
+        """\
+yardımcıyı yükle.
+yardımcıyı yükle.
+(19'la 23'ün dış-toplamını) yaz.
+""",
+        "yüklendi\n42\n".encode(),
+        no_prelude=True,
+        modules=(
+            (
+                "yardımcı.kip",
+                """\
+temel/tam-sayıyı yükle.
+temel/etkiyi yükle.
+
+"yüklendi"yi yaz.
+
+(bu tam-sayıyla) (şu tam-sayının) (dış-toplam tam-sayısı),
+  bunla şunun toplamıdır.
+""",
+            ),
+        ),
+    )
+
+
 def io_cases():
     yield Case(
         "source-argv",
@@ -291,7 +386,10 @@ def check(case, args, scratch, environment):
     interpreted = work / "interpreted"
     with_fixtures(args.root, interpreted, case.entry.parent.name)
     before = snapshot(interpreted)
-    expected = execute([args.interpreter, "--exec", case.entry, *case.argv], interpreted, environment)
+    flags = ("--no-prelude",) if case.no_prelude else ()
+    expected = execute(
+        [args.interpreter, *flags, "--exec", case.entry, *case.argv], interpreted, environment,
+    )
     if case.stderr_contains:
         matches_diagnostic = case.stderr_contains in expected.stderr
         exit_code = 1
@@ -304,8 +402,9 @@ def check(case, args, scratch, environment):
         )
     if not args.compiler:
         return
+    compiler_args = argparse.Namespace(**vars(args), compiler_flag=flags)
     result = verify_native(
-        args.mode, args, work, case.entry, environment, b"", case.argv, expected, interpreted,
+        args.mode, compiler_args, work, case.entry, environment, b"", case.argv, expected, interpreted,
         file_effects(interpreted, before),
     )
     if result["status"] == "failed":
@@ -325,13 +424,12 @@ def main():
     args.interpreter = args.interpreter.resolve()
     if args.compiler:
         args.compiler = args.compiler.resolve()
-        args.compiler_flag = []
         rustc = shutil.which(args.rustc)
         if rustc is None:
             parser.error(f"cannot run rustc: {args.rustc}")
         args.rustc = Path(rustc).absolute()
 
-    probes = [*cases(), *callable_cases(), *io_cases()]
+    probes = [*cases(), *callable_cases(), *nested_cases(), *io_cases()]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="kipc-typed-semantics-") as directory:
         scratch = Path(directory)
@@ -341,6 +439,8 @@ def main():
             entry = args.root / case.entry
             entry.parent.mkdir(exist_ok=True, parents=True)
             entry.write_text(case.source, encoding="utf-8")
+            for filename, source in case.modules:
+                (entry.parent / filename).write_text(source, encoding="utf-8")
         environment = os.environ | {
             "KIP_CACHE_DIR": str(scratch / "prelude-cache"),
             "KIP_RANDOM_SEED": "12345",

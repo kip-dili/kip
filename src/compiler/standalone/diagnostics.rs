@@ -33,6 +33,22 @@ fn fail_expected_function(start: usize) -> ! {
     })
 }
 
+fn fail_no_matching_clause(start: usize) -> ! {
+    fail_evaluation(start, if ENGLISH {
+        "Evaluation error: no matching clause found."
+    } else {
+        "Eşleşen örüntü bulunamadı."
+    })
+}
+
+fn fail_binding(start: usize) -> ! {
+    fail_evaluation(start, if ENGLISH {
+        "Evaluation error: a binding requires a continuation."
+    } else {
+        "Bağlama için bir devam ifadesi bekleniyordu."
+    })
+}
+
 #[cold]
 fn fail_evaluation(start: usize, message: &str) -> ! {
     if ENGLISH {

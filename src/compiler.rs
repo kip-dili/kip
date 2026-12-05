@@ -8,14 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::engine::{Engine, Error, Language};
-use crate::runtime::emit;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust|typed-rust] [--lang tr|en] FILE\n\
+const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust|typed-rust|direct-rust] [--lang tr|en] FILE\n\
      Compile a Kip module to an x86-64 Linux executable.\n\
-     --emit=rust and --emit=standalone-rust write self-contained Rust. Omit -o for stdout.\n\
-     --emit=typed-rust writes specialized Rust for the experimental typed subset.\n\
+     --emit=rust, --emit=standalone-rust, and --emit=typed-rust write self-contained Rust. Omit -o for stdout.\n\
+     --emit=direct-rust selects the experimental direct specialization backend.\n\
      KIPC_RUSTC selects the Rust compiler used to build an executable.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -23,7 +22,7 @@ enum Format {
     #[default]
     Executable,
     StandaloneRust,
-    TypedRust,
+    DirectRust,
 }
 
 #[derive(Default)]
@@ -80,12 +79,12 @@ fn options() -> Result<Option<Options>> {
                     result.no_prelude = true;
                     continue;
                 }
-                Some("--emit=rust" | "--emit=standalone-rust") => {
+                Some("--emit=rust" | "--emit=standalone-rust" | "--emit=typed-rust") => {
                     result.format = Format::StandaloneRust;
                     continue;
                 }
-                Some("--emit=typed-rust") => {
-                    result.format = Format::TypedRust;
+                Some("--emit=direct-rust") => {
+                    result.format = Format::DirectRust;
                     continue;
                 }
                 Some("-o" | "--output") => {
@@ -127,7 +126,7 @@ fn compile(options: &Options) -> Result<()> {
     let mut engine = Engine::new(io::empty(), io::sink())?;
     engine.language = options.language;
     engine.include_dirs.clone_from(&options.include_dirs);
-    let mut prelude = if options.no_prelude {
+    let prelude = if options.no_prelude {
         Vec::new()
     } else {
         let prelude = engine.prepare_prelude()?;
@@ -136,20 +135,10 @@ fn compile(options: &Options) -> Result<()> {
     };
     let input = engine.prepare_file(&options.input)?;
     engine.check_statements(&input)?;
-    let rust = if options.format == Format::TypedRust {
+    let rust = if options.format == Format::DirectRust {
         standalone::rust(&prelude, &input, &options.input, options.language)?
     } else {
-        let prelude_count = prelude.len();
-        prelude.extend(input);
-        let reachable = emit::reachable_names(&prelude);
-        let typed = standalone::specializations(&prelude, prelude_count, &reachable);
-        emit::standalone_rust(
-            &prelude,
-            &options.input,
-            options.language,
-            &reachable,
-            typed.as_ref(),
-        )
+        standalone::program_rust(&prelude, &input, &options.input, options.language)?
     };
     if options.format != Format::Executable && options.output.is_none() {
         io::stdout().lock().write_all(rust.as_bytes())?;

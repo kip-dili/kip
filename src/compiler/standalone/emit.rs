@@ -50,10 +50,29 @@ struct ListDispatch {
     name: String,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum JoinLayout {
+    Scalar(usize),
+    Nominal(usize),
+}
+
+impl JoinLayout {
+    fn rust_name(self) -> String {
+        match self {
+            Self::Scalar(id) => format!("ScalarJoin{id}"),
+            Self::Nominal(id) => format!("NominalJoin{id}"),
+        }
+    }
+}
+
 struct JoinedDispatch {
-    index: usize,
-    id: usize,
-    variants: Vec<(PrimitiveType, CallTarget)>,
+    operands: Vec<(usize, JoinLayout)>,
+    variants: Vec<(Vec<String>, JoinedOutcome)>,
+}
+
+enum JoinedOutcome {
+    Call(CallTarget),
+    NoMatch(String),
 }
 
 impl Emitter<'_> {
@@ -507,6 +526,13 @@ impl Emitter<'_> {
         arguments: &[Shape],
     ) -> Shape {
         let source = self.units[unit];
+        if let Some(layout) = self.function_join(unit) {
+            return Shape::union(
+                self.join_variants(layout)
+                    .into_iter()
+                    .map(|(_, shape)| shape),
+            );
+        }
         if let Some(kind) = verified_scalar_result(&source.statement) {
             return kind.into();
         }
@@ -565,8 +591,17 @@ impl Emitter<'_> {
             .as_bool()
     }
 
-    fn scalar_join_of(&self, expression: &Expression, locals: &Locals) -> Option<usize> {
-        let (callee, arguments) = forwarding_call(expression)?;
+    pub(super) fn join_layout_of(
+        &self,
+        expression: &Expression,
+        locals: &Locals,
+    ) -> Option<JoinLayout> {
+        let expression = without_ascription(expression);
+        let (callee, arguments) = if expression.reference_name().is_some() {
+            (expression, &[][..])
+        } else {
+            forwarding_call(expression)?
+        };
         if reference_names(callee)
             .iter()
             .any(|name| locals.contains_key(name))
@@ -574,14 +609,124 @@ impl Emitter<'_> {
             return None;
         }
         let bindings = self.global_bindings(callee);
+        if arguments.is_empty()
+            && let Some(id) = known_value(&bindings)
+        {
+            return self.value_joins.get(&id).copied();
+        }
+        let shapes: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.observed_shape(arg, locals))
+            .collect();
         let CallTarget::Definition { unit, .. } =
             self.exact_target(callee, arguments, locals, &bindings, |domain, index| {
-                self.argument_matches(domain, &arguments[index], locals)
+                shapes[index].compatibility(domain).as_bool()
             })?
         else {
             return None;
         };
-        self.scalar_joins.contains_key(&unit).then_some(unit)
+        self.function_join(unit)
+    }
+
+    fn function_join(&self, unit: usize) -> Option<JoinLayout> {
+        if self.scalar_joins.contains_key(&unit) {
+            Some(JoinLayout::Scalar(unit))
+        } else if self.nominal_joins.contains_key(&unit) {
+            Some(JoinLayout::Nominal(unit))
+        } else {
+            None
+        }
+    }
+
+    fn join_variants(&self, layout: JoinLayout) -> Vec<(String, Shape)> {
+        match layout {
+            JoinLayout::Scalar(id) => self.scalar_joins[&id]
+                .kinds
+                .iter()
+                .map(|&kind| (scalar_variant(kind).0.to_owned(), kind.into()))
+                .collect(),
+            JoinLayout::Nominal(id) => self.nominal_joins[&id]
+                .variants
+                .iter()
+                .map(|(&owner, constructors)| {
+                    let catalog = self.catalog.as_ref().unwrap();
+                    let alternatives = constructors.iter().map(|&id| {
+                        let definition = catalog.definition(id);
+                        Shape::from(Atom::Constructor {
+                            owner: definition.owner.unwrap().clone(),
+                            name: definition.name.clone(),
+                            fields: Vec::new(),
+                        })
+                    });
+                    (format!("Owner{owner}"), Shape::union(alternatives))
+                })
+                .collect(),
+        }
+    }
+
+    fn join_type_hints(&self, layout: JoinLayout) -> Vec<(String, Type)> {
+        match layout {
+            JoinLayout::Scalar(id) => self.scalar_joins[&id]
+                .kinds
+                .iter()
+                .map(|&kind| {
+                    (
+                        scalar_variant(kind).0.to_owned(),
+                        Term::Primitive(kind).surface_type(),
+                    )
+                })
+                .collect(),
+            JoinLayout::Nominal(id) => self.nominal_joins[&id]
+                .variants
+                .keys()
+                .map(|&owner| {
+                    let Statement::Type { name, .. } = &self.units[owner].statement else {
+                        unreachable!()
+                    };
+                    (
+                        format!("Owner{owner}"),
+                        Term::Named(name.identifier.clone(), Vec::new()).surface_type(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn nominal_join_type(&mut self, id: usize) -> String {
+        let mut declaration = format!("\n#[derive(Clone)]\nenum NominalJoin{id} {{\n");
+        let owners = self.nominal_joins[&id]
+            .variants
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for &owner in &owners {
+            let source = self.units[owner];
+            let Statement::Type { name, .. } = &source.statement else {
+                unreachable!()
+            };
+            let ty = match (
+                source.path.starts_with(BUILTIN_ROOT),
+                name.identifier.name.as_ref(),
+            ) {
+                (true, "doğruluk") => "bool".to_owned(),
+                (true, "bitim") => "()".to_owned(),
+                _ => {
+                    self.pending.insert(owner);
+                    format!("Rc<T{owner}>")
+                }
+            };
+            writeln!(declaration, "Owner{owner}({ty}),").unwrap();
+        }
+        writeln!(
+            declaration,
+            "}}\nimpl KipKey for NominalJoin{id} {{\nfn kip_key(&self) -> String {{\nmatch self {{"
+        )
+        .unwrap();
+        for owner in owners {
+            writeln!(declaration, "Self::Owner{owner}(value) => value.kip_key(),").unwrap();
+        }
+        declaration.push_str("}\n}\n}\n");
+        declaration
     }
 
     fn joined_call_targets(
@@ -591,33 +736,55 @@ impl Emitter<'_> {
         locals: &Locals,
         bindings: &[EpochBinding],
     ) -> Option<JoinedDispatch> {
-        let mut joined = arguments
+        let operands = arguments
             .iter()
             .enumerate()
-            .filter_map(|(index, arg)| self.scalar_join_of(arg, locals).map(|id| (index, id)));
-        let (index, id) = joined.next()?;
-        if joined.next().is_some() {
+            .filter_map(|(index, argument)| {
+                self.join_layout_of(argument, locals)
+                    .map(|layout| (index, layout))
+            })
+            .collect::<Vec<_>>();
+        if operands.is_empty() {
             return None;
         }
-        let mut output = None;
-        let variants = self.scalar_joins[&id]
-            .kinds
+        let shapes: Vec<_> = arguments
             .iter()
-            .copied()
-            .map(|kind| {
+            .map(|arg| self.observed_shape(arg, locals))
+            .collect();
+        let mut alternatives = vec![(Vec::new(), shapes)];
+        for &(index, layout) in &operands {
+            let variants = self.join_variants(layout);
+            if alternatives.len().checked_mul(variants.len())? > 16_384 {
+                return None;
+            }
+            alternatives = alternatives
+                .into_iter()
+                .flat_map(|(tags, shapes)| {
+                    variants.iter().map(move |(tag, shape)| {
+                        let mut tags = tags.clone();
+                        tags.push(tag.clone());
+                        let mut shapes = shapes.clone();
+                        shapes[index] = shape.clone();
+                        (tags, shapes)
+                    })
+                })
+                .collect();
+        }
+        let mut output = None;
+        let variants = alternatives
+            .into_iter()
+            .map(|(tags, shapes)| {
                 let target = self.exact_target(
                     reference,
                     arguments,
                     locals,
                     bindings,
-                    |domain, argument| {
-                        if argument == index {
-                            Some(primitive_matches(domain, kind))
-                        } else {
-                            self.argument_matches(domain, &arguments[argument], locals)
-                        }
-                    },
-                )?;
+                    |domain, argument| shapes[argument].compatibility(domain).as_bool(),
+                );
+                let Some(target) = target else {
+                    let name = self.no_match_for_shapes(arguments, locals, bindings, &shapes)?;
+                    return Some((tags, JoinedOutcome::NoMatch(name)));
+                };
                 let CallTarget::Definition { unit, .. } = &target else {
                     return None;
                 };
@@ -628,8 +795,8 @@ impl Emitter<'_> {
                     {
                         result.clone()
                     }
-                    Statement::Function { clauses, .. } => {
-                        Term::Primitive(literal_branch_result(clauses)?).surface_type()
+                    Statement::Function { .. } => {
+                        Term::Primitive(verified_scalar_result(&source.statement)?).surface_type()
                     }
                     _ => return None,
                 };
@@ -640,19 +807,21 @@ impl Emitter<'_> {
                     return None;
                 }
                 output = Some(result);
-                Some((kind, target))
+                Some((tags, JoinedOutcome::Call(target)))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(JoinedDispatch {
-            index,
-            id,
-            variants,
-        })
+        Some(JoinedDispatch { operands, variants })
     }
 
     pub(super) fn definition(&mut self, id: usize) -> Result<String> {
         match &self.units[id].statement {
             Statement::Value { name, value, .. } => {
+                if let Some(layout) = self.value_joins.get(&id) {
+                    let ty = layout.rust_name();
+                    return Ok(format!(
+                        "\nstd::thread_local! {{ static VALUE_{id}: std::cell::OnceCell<{ty}> = const {{ std::cell::OnceCell::new() }}; }}\n"
+                    ));
+                }
                 if let Some(family) = self.captured_families.get(&id) {
                     let fields = family
                         .shapes
@@ -736,12 +905,15 @@ impl Emitter<'_> {
                     &inferred
                 };
                 let scalar_join = self.scalar_joins.get(&id).cloned();
+                let output_join = self.function_join(id);
                 let family_layout = self.returned_families(id);
                 let result = match &family_layout {
                     Some(CallableLayout::Captured(family)) => format!("Captured{family}"),
                     Some(CallableLayout::Join { .. }) => format!("FamilyJoin{id}"),
-                    None if scalar_join.is_some() => format!("ScalarJoin{id}"),
-                    None => self.ty(result, &mut generics)?,
+                    None => match output_join {
+                        Some(layout) => layout.rust_name(),
+                        None => self.ty(result, &mut generics)?,
+                    },
                 };
                 let group = self.tail_groups.members(id).unwrap_or_default().to_vec();
                 let tail = SelfTailCall {
@@ -801,6 +973,8 @@ impl Emitter<'_> {
                 let declaration =
                     if let Some(CallableLayout::Join { unit, families }) = &family_layout {
                         family_join_type(*unit, families)
+                    } else if self.nominal_joins.contains_key(&id) {
+                        self.nominal_join_type(id)
                     } else {
                         scalar_join
                             .as_ref()
@@ -941,8 +1115,21 @@ impl Emitter<'_> {
                 Ok(self.invoke_callable(&function, &args))
             }
             ExpressionKind::Match { scrutinee, clauses } => {
+                let join = self.join_layout_of(scrutinee, locals);
                 let value = self.expression(scrutinee, locals)?;
                 let local = self.local();
+                if let Some(join) = join {
+                    let mut block = format!("{{\nlet {local} = {value};\nmatch {local} {{\n");
+                    let ty = join.rust_name();
+                    for (variant, hint) in self.join_type_hints(join) {
+                        let binding = self.local();
+                        self.parameter_types.insert(binding.clone(), hint);
+                        let body = self.branches(clauses, Some(&binding), locals, tail)?;
+                        writeln!(block, "{ty}::{variant}({binding}) => {{\n{body}\n}},").unwrap();
+                    }
+                    block.push_str("}\n}");
+                    return Ok(block);
+                }
                 if let Some(ty) = self.erased_argument_type(scrutinee, locals) {
                     self.parameter_types.insert(local.clone(), ty);
                 }
@@ -1223,6 +1410,31 @@ impl Emitter<'_> {
         tail: Option<&SelfTailCall<'_>>,
         span: Span,
     ) -> Result<String> {
+        if arguments.is_empty()
+            && let Some(tail) = tail
+            && let Some(join) = self.nominal_joins.get(&tail.unit)
+            && let Some(arms) = join.returns_at(reference)
+        {
+            let arms = arms.to_vec();
+            let unit = tail.unit;
+            let mut block = String::from("match evaluation_epoch() {\n");
+            for arm in arms {
+                let constructor = self.catalog.as_ref().unwrap().definition(arm.constructor);
+                let name = constructor.name.clone();
+                let result = Term::Named(constructor.owner.unwrap().clone(), Vec::new());
+                let owner = arm.constructor.unit;
+                let value = self.apply(owner, &name, &[], &result, span)?;
+                writeln!(
+                    block,
+                    "{}..={} => NominalJoin{unit}::Owner{owner}({value}),",
+                    arm.epochs.start,
+                    arm.epochs.end - 1
+                )
+                .unwrap();
+            }
+            block.push_str("_ => unreachable!(),\n}");
+            return Ok(block);
+        }
         let selected = self
             .calls
             .get(&std::ptr::from_ref(reference).addr())
@@ -1294,11 +1506,8 @@ impl Emitter<'_> {
                     value
                 }
             }
-        } else if let Some(JoinedDispatch {
-            index,
-            id,
-            variants,
-        }) = self.joined_call_targets(reference, arguments, locals, &bindings)
+        } else if let Some(JoinedDispatch { operands, variants }) =
+            self.joined_call_targets(reference, arguments, locals, &bindings)
         {
             let mut block = String::from("{\n");
             let evaluated = values
@@ -1309,13 +1518,28 @@ impl Emitter<'_> {
                     local
                 })
                 .collect::<Vec<_>>();
-            let joined = &evaluated[index];
-            writeln!(block, "match {joined} {{").unwrap();
-            for (kind, target) in variants {
-                let arm =
-                    self.lower_call(&target, &selected.result, &evaluated, locals, tail, span)?;
-                let variant = scalar_variant(kind).0;
-                writeln!(block, "ScalarJoin{id}::{variant}({joined}) => {arm},").unwrap();
+            let joined = operands
+                .iter()
+                .map(|(index, _)| evaluated[*index].as_str())
+                .collect::<Vec<_>>();
+            writeln!(block, "match ({},) {{", joined.join(", ")).unwrap();
+            for (tags, outcome) in variants {
+                let patterns = tags
+                    .iter()
+                    .zip(&operands)
+                    .map(|(tag, (index, layout))| {
+                        format!("{}::{tag}({})", layout.rust_name(), evaluated[*index])
+                    })
+                    .collect::<Vec<_>>();
+                let arm = match outcome {
+                    JoinedOutcome::Call(target) => {
+                        self.lower_call(&target, &selected.result, &evaluated, locals, tail, span)?
+                    }
+                    JoinedOutcome::NoMatch(name) => {
+                        format!("fail_no_matching_function({}, {name:?})", span.start)
+                    }
+                };
+                writeln!(block, "({},) => {arm},", patterns.join(", ")).unwrap();
             }
             block.push_str("}\n}");
             block
@@ -1448,7 +1672,7 @@ impl Emitter<'_> {
         else {
             return Ok(None);
         };
-        if self.adapting.contains(unit) {
+        if self.adapting.contains(unit) || self.nominal_joins.contains_key(unit) {
             return Ok(None);
         }
         let mut adapted = false;
@@ -1566,14 +1790,24 @@ impl Emitter<'_> {
         locals: &Locals,
         bindings: &[EpochBinding],
     ) -> Option<String> {
-        if arguments.is_empty() {
-            return None;
-        }
-        let catalog = self.catalog.as_ref()?;
         let shapes: Vec<_> = arguments
             .iter()
             .map(|arg| self.observed_shape(arg, locals))
             .collect();
+        self.no_match_for_shapes(arguments, locals, bindings, &shapes)
+    }
+
+    fn no_match_for_shapes(
+        &self,
+        arguments: &[Expression],
+        locals: &Locals,
+        bindings: &[EpochBinding],
+        shapes: &[Shape],
+    ) -> Option<String> {
+        if arguments.is_empty() {
+            return None;
+        }
+        let catalog = self.catalog.as_ref()?;
         let syntax: Vec<_> = arguments
             .iter()
             .map(|arg| ArgumentSyntax::from_expression(arg, |name| locals.contains_key(name)))
@@ -1967,7 +2201,15 @@ impl Emitter<'_> {
                 }
                 locals.insert(name.clone(), local);
             }
-            PatternKind::Literal(value) => tests.push(format!("*{subject} == {}", literal(value))),
+            PatternKind::Literal(value) => {
+                if self.parameter_types.get(subject).is_some_and(|ty| {
+                    matches!(ty.kind, TypeKind::Primitive(kind) if kind != value.primitive_type())
+                }) {
+                    tests.push("false".into());
+                } else {
+                    tests.push(format!("*{subject} == {}", literal(value)));
+                }
+            }
             PatternKind::List(patterns) => {
                 let mut tail = subject.to_owned();
                 for item in patterns {
@@ -2457,14 +2699,6 @@ fn homogeneous_parameters(parameters: &[crate::ast::Parameter]) -> Option<Primit
         .then_some(kind)
 }
 
-fn primitive_matches(ty: &Type, input: PrimitiveType) -> bool {
-    match ty.kind {
-        TypeKind::Primitive(expected) => expected == input,
-        TypeKind::Variable(_) | TypeKind::Rigid(_) => true,
-        _ => false,
-    }
-}
-
 fn declare_generics(generics: &Generics) -> String {
     if generics.is_empty() {
         return String::new();
@@ -2500,7 +2734,7 @@ pub(super) fn function_name(unit: usize, name: &Identifier) -> String {
     format!("k_{spelling}_{unit}")
 }
 
-fn literal(literal: &Literal) -> String {
+pub(super) fn literal(literal: &Literal) -> String {
     match literal {
         Literal::Integer(n) => n.to_string().parse::<i64>().map_or_else(
             |_| format!("Integer::parse({:?}).unwrap()", n.to_string()),

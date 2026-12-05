@@ -133,7 +133,7 @@ impl<T> List<T> {
         self.0.as_deref().map(|node| (&node.first, &node.tail))
     }
 
-    fn iter(&self) -> impl Iterator<Item = &T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         let mut remaining = self;
         std::iter::from_fn(move || {
             let (first, rest) = remaining.split_first()?;

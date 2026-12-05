@@ -11,16 +11,15 @@ mod trace;
 #[cfg(kip_frontend)]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::convert::Infallible;
 use std::fmt;
 
 #[cfg(kip_frontend)]
 use lowered::{Binding, Executable, ExecutableClause, Kind, Reference};
 use std::io::{BufRead, Write};
-use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::argument_buffer::ArgumentBuffer;
 use crate::ast::{Case, Identifier, Literal, Pattern, PatternKind, Type, TypeKind, argument_order};
 #[cfg(kip_frontend)]
 use crate::ast::{Clause, Expression, ExpressionKind, Parameter, Statement};
@@ -100,8 +99,6 @@ enum Implementation {
         execution: Vec<ExecutableClause>,
         frame_size: usize,
     },
-    #[cfg(not(kip_frontend))]
-    Native(native::Function),
     Primitive,
     Constructor(Identifier),
 }
@@ -138,70 +135,6 @@ impl ArgumentCases {
             }
         }
         cases
-    }
-}
-
-enum ArgumentBuffer<T> {
-    Empty,
-    One([T; 1]),
-    Two([T; 2]),
-    Three([T; 3]),
-    Heap(Vec<T>),
-}
-
-impl<T> ArgumentBuffer<T> {
-    fn try_collect<E>(
-        mut values: impl ExactSizeIterator<Item = std::result::Result<T, E>>,
-    ) -> std::result::Result<Self, E> {
-        Ok(match values.len() {
-            0 => Self::Empty,
-            1 => Self::One([values.next().unwrap()?]),
-            2 => Self::Two([values.next().unwrap()?, values.next().unwrap()?]),
-            3 => Self::Three([
-                values.next().unwrap()?,
-                values.next().unwrap()?,
-                values.next().unwrap()?,
-            ]),
-            _ => Self::Heap(values.collect::<std::result::Result<_, _>>()?),
-        })
-    }
-
-    fn collect(values: impl ExactSizeIterator<Item = T>) -> Self {
-        Self::try_collect(values.map(Ok::<_, Infallible>)).unwrap()
-    }
-
-    fn map<U>(self, transform: impl FnMut(T) -> U) -> ArgumentBuffer<U> {
-        match self {
-            Self::Empty => ArgumentBuffer::Empty,
-            Self::One(values) => ArgumentBuffer::One(values.map(transform)),
-            Self::Two(values) => ArgumentBuffer::Two(values.map(transform)),
-            Self::Three(values) => ArgumentBuffer::Three(values.map(transform)),
-            Self::Heap(values) => ArgumentBuffer::Heap(values.into_iter().map(transform).collect()),
-        }
-    }
-
-    fn into_vec(self) -> Vec<T> {
-        match self {
-            Self::Empty => Vec::new(),
-            Self::One(values) => values.into(),
-            Self::Two(values) => values.into(),
-            Self::Three(values) => values.into(),
-            Self::Heap(values) => values,
-        }
-    }
-}
-
-impl<T> Deref for ArgumentBuffer<T> {
-    type Target = [T];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Empty => &[],
-            Self::One(values) => values,
-            Self::Two(values) => values,
-            Self::Three(values) => values,
-            Self::Heap(values) => values,
-        }
     }
 }
 
@@ -298,8 +231,6 @@ pub struct Runtime<I, O> {
     definitions: HashMap<Identifier, Vec<Rc<Definition>>>,
     #[cfg(kip_frontend)]
     global_sites: usize,
-    #[cfg(not(kip_frontend))]
-    definitions_sealed: bool,
     cached_globals: Vec<Option<RcValue>>,
     active_definition: Option<Rc<Definition>>,
     pub current_file: Option<PathBuf>,
@@ -320,8 +251,6 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             definitions: HashMap::new(),
             #[cfg(kip_frontend)]
             global_sites: 0,
-            #[cfg(not(kip_frontend))]
-            definitions_sealed: false,
             cached_globals: Vec::new(),
             active_definition: None,
             current_file: None,
@@ -643,16 +572,6 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             .map(|ty| ty.annotation.case)
                             .collect(),
                     }));
-                }
-                #[cfg(not(kip_frontend))]
-                Implementation::Native(body) => {
-                    let previous = self.active_definition.replace(Rc::clone(&call.function));
-                    let next = body(self, &call.arguments, span);
-                    self.active_definition = previous;
-                    match next?.0 {
-                        Flow::Value(value) => return Ok(value),
-                        Flow::TailCall(next) => call = next,
-                    }
                 }
                 #[cfg(kip_frontend)]
                 Implementation::User {

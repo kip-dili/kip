@@ -9,7 +9,7 @@ pub(super) fn primitive(
     args: &[String],
     parameters: &[Parameter],
     _result: &Term,
-    start: usize,
+    start: impl std::fmt::Display,
 ) -> Result<String> {
     use PrimitiveType::{Character, Float, Integer, String};
 
