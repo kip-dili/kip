@@ -329,21 +329,45 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                         kind: EvalErrorKind::ExpectedFunction,
                     });
                 };
+                if let [left, right] = arguments.as_slice()
+                    && left.annotation.case != right.annotation.case
+                    && closures.supplied.is_empty()
+                    && matches!(
+                        closures.options[0].implementation,
+                        Implementation::Primitive
+                    )
+                {
+                    let first = self.evaluate_in(left, environment)?;
+                    let second = self.evaluate_in(right, environment)?;
+                    if let Some((primitive, swap)) = exact_binary_primitive(
+                        closures,
+                        (left.annotation.case, right.annotation.case),
+                        (&first, &second),
+                    ) {
+                        let inputs = if swap {
+                            [second, first]
+                        } else {
+                            [first, second]
+                        };
+                        return self
+                            .primitive(&primitive.name, &inputs, span)
+                            .map(Flow::Value);
+                    }
+                    return select_call(
+                        closures,
+                        vec![
+                            Argument::from_expression(left, first),
+                            Argument::from_expression(right, second),
+                        ],
+                        closures.name(),
+                        span,
+                    );
+                }
                 let args = arguments
                     .iter()
                     .map(|argument| {
                         let value = self.evaluate_in(argument, environment)?;
-                        Ok(Argument {
-                            value,
-                            cases: argument.grammatical_cases(),
-                            flexible: match &argument.kind {
-                                Kind::Apply(..) => true,
-                                Kind::Reference(reference) => {
-                                    matches!(reference.binding, Binding::Local(_))
-                                }
-                                _ => false,
-                            },
-                        })
+                        Ok(Argument::from_expression(argument, value))
                     })
                     .collect::<Result<_>>()?;
                 select_call(closures, args, closures.name(), span)
@@ -528,6 +552,53 @@ fn select_executable_clause<'a>(
         })
         .then_some(&clause.body)
     })
+}
+
+impl Argument {
+    fn from_expression(argument: &Executable, value: RcValue) -> Self {
+        Self {
+            value,
+            cases: argument.grammatical_cases(),
+            flexible: match &argument.kind {
+                Kind::Apply(..) => true,
+                Kind::Reference(reference) => matches!(reference.binding, Binding::Local(_)),
+                _ => false,
+            },
+        }
+    }
+}
+
+// Score zero requires exact primary cases. With two distinct cases, each
+// signature has at most one such ordering. The first matching signature
+// always wins over partial applications and candidates scored above zero.
+fn exact_binary_primitive<'a>(
+    function: &'a FunctionValue,
+    cases: (Case, Case),
+    (first, second): (&Value, &Value),
+) -> Option<(&'a Definition, bool)> {
+    for definition in &function.options {
+        let [left, right] = definition.arguments.as_slice() else {
+            continue;
+        };
+        let expected = (left.annotation.case, right.annotation.case);
+        let swap = if expected == cases {
+            false
+        } else if expected == (cases.1, cases.0) {
+            true
+        } else {
+            continue;
+        };
+        let (left_value, right_value) = if swap {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        if value_matches(left, left_value) && value_matches(right, right_value) {
+            return matches!(definition.implementation, Implementation::Primitive)
+                .then_some((definition, swap));
+        }
+    }
+    None
 }
 
 fn select_clause<'a, 'env, T: 'a>(
