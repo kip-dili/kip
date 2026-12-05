@@ -34,6 +34,16 @@ pub(super) struct StaticCalls {
 }
 
 impl StaticCalls {
+    pub(super) fn partial_families(&self) -> impl Iterator<Item = usize> + '_ {
+        self.calls.iter().filter_map(|call| {
+            call.dag
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Node::Leaf(Leaf::Partial { .. })))
+                .then_some(call.family)
+        })
+    }
+
     /// Specialize an invocation with an already resolved callable family.
     /// Candidates are the known eligible snapshot, in lookup order. Syntax
     /// and the eventual argument array include the raw captured prefix.

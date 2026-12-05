@@ -81,6 +81,7 @@ pub(in crate::compiler) fn rust(
         list_regions,
         lookup: LookupTable::default(),
         static_calls: StaticCalls::default(),
+        callable_families: BTreeSet::new(),
         scalar_units,
         scalar_used: false,
         last_declaration,
@@ -112,6 +113,7 @@ struct Compiler<'a> {
     list_regions: ListRegions,
     lookup: LookupTable,
     static_calls: StaticCalls,
+    callable_families: BTreeSet<usize>,
     scalar_units: BTreeSet<usize>,
     scalar_used: bool,
     last_declaration: usize,
@@ -200,6 +202,16 @@ impl Compiler<'_> {
             .enumerate()
             .map(|(key, &id)| (id, key))
             .collect();
+        // Only materialized callables and their partial applications use the
+        // runtime scorer. Direct call plans already contain the score outcome.
+        let scored: BTreeSet<_> = self
+            .callable_families
+            .iter()
+            .copied()
+            .chain(self.static_calls.partial_families())
+            .flat_map(|family| &self.lookup.families()[family])
+            .copied()
+            .collect();
         output.push_str("const DEFINITIONS: &[DefinitionInfo] = &[\n");
         for id in &definitions {
             let value = self.catalog.definition(*id);
@@ -273,7 +285,9 @@ impl Compiler<'_> {
                     writeln!(entry, "{key} => {{ {unpack} Outcome::Return({value}) }},").unwrap();
                 }
             }
-            self.score_function(output, &mut scores, id, key);
+            if scored.contains(&id) {
+                self.score_function(output, &mut scores, id, key);
+            }
         }
         entry.push_str("_ => unreachable!(),\n}\n}\n");
         scores.push_str("_ => unreachable!(),\n}\n}\n");
@@ -521,12 +535,29 @@ impl Compiler<'_> {
         match self.plan_lookup(expression) {
             PlannedLookup::Fixed(Target::Unknown) => format!("fail_unknown({offset}, {name:?})"),
             PlannedLookup::Fixed(Target::Value(unit)) => format!("get_value({unit})"),
-            PlannedLookup::Fixed(Target::Family(family)) => format!("new_callable({})", family.0),
-            PlannedLookup::Epoch(lookup) => format!(
-                "resolve(lookup_{}(evaluation_epoch()), {offset}, {name:?})",
-                lookup.0,
-            ),
+            PlannedLookup::Fixed(Target::Family(family)) => self.new_callable(family.0),
+            PlannedLookup::Epoch(lookup) => {
+                self.callable_families
+                    .extend(
+                        self.lookup
+                            .arms(lookup)
+                            .iter()
+                            .filter_map(|arm| match arm.target {
+                                Target::Family(family) => Some(family.0),
+                                Target::Unknown | Target::Value(_) => None,
+                            }),
+                    );
+                format!(
+                    "resolve(lookup_{}(evaluation_epoch()), {offset}, {name:?})",
+                    lookup.0,
+                )
+            }
         }
+    }
+
+    fn new_callable(&mut self, family: usize) -> String {
+        self.callable_families.insert(family);
+        format!("new_callable({family})")
     }
 
     fn plan_lookup(&mut self, expression: &Expression) -> PlannedLookup {
@@ -694,7 +725,7 @@ impl Compiler<'_> {
                 )?;
                 format!("static_call_{plan}::<{tail}>(source_file, [], {site})")
             } else {
-                format!("Outcome::Return(new_callable({family}))")
+                format!("Outcome::Return({})", self.new_callable(family))
             };
             if lookup.is_none() {
                 return Some(result);
