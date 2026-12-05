@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Mul, Neg, Sub};
 use std::str::FromStr;
+use std::sync::Arc;
 
 const BASE: u64 = 1_000_000_000;
 const DECIMAL_DIGITS: u32 = 9;
@@ -15,7 +16,10 @@ pub struct Integer(Repr);
 enum Repr {
     Small(i64),
     // Least significant limb first. Only magnitudes outside i64 are stored here.
-    Large { negative: bool, digits: Vec<u32> },
+    Large {
+        negative: bool,
+        digits: Arc<Vec<u32>>,
+    },
 }
 
 impl Integer {
@@ -208,7 +212,10 @@ impl Integer {
                 return i64::MIN.into();
             }
         }
-        Self(Repr::Large { negative, digits })
+        Self(Repr::Large {
+            negative,
+            digits: Arc::new(digits),
+        })
     }
 
     fn signed_digits(&self) -> (bool, Cow<'_, [u32]>) {
@@ -451,7 +458,7 @@ impl From<u64> for Integer {
         }
         Self(Repr::Large {
             negative: false,
-            digits,
+            digits: Arc::new(digits),
         })
     }
 }
