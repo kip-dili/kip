@@ -902,6 +902,18 @@ fn match_pattern_with(
             if !name.matches(constructor) || patterns.len() != fields.len() {
                 return false;
             }
+            if fields.len() <= 1
+                || cases.len() == patterns.len()
+                    && cases
+                        .iter()
+                        .zip(patterns)
+                        .all(|(case, pattern)| *case == pattern.annotation.case)
+            {
+                return patterns
+                    .iter()
+                    .zip(fields)
+                    .all(|(pattern, field)| match_pattern_with(pattern, field, bind));
+            }
             let actual = patterns
                 .iter()
                 .map(|pat| pat.annotation.case)
