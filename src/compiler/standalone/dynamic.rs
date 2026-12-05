@@ -9,7 +9,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use crate::ast::{
-    Case, Clause, Expression, ExpressionKind, Identifier, Pattern, PatternKind, Statement,
+    Case, Clause, Expression, ExpressionKind, Identifier, Pattern, PatternKind, Statement, Type,
+    TypeKind,
 };
 use crate::engine::{BUILTIN_ROOT, Language, SourceStatement};
 use crate::names::{infinitive_stem, reference_names};
@@ -22,7 +23,22 @@ use super::dynamic_primitives::{self, Constructors};
 use super::dynamic_values::{self, Layouts};
 use super::static_calls::{StaticCalls, inline_argument_variant};
 
-type Locals = HashMap<Identifier, String>;
+type Locals = HashMap<Identifier, Local>;
+
+#[derive(Clone)]
+struct Local {
+    place: String,
+    may_be_callable: bool,
+}
+
+impl Local {
+    fn unknown(place: String) -> Self {
+        Self {
+            place,
+            may_be_callable: true,
+        }
+    }
+}
 
 enum PlannedLookup {
     Fixed(Target),
@@ -326,7 +342,13 @@ impl Compiler<'_> {
             .iter()
             .map(|parameter| {
                 let local = self.local();
-                locals.insert(parameter.name.identifier.clone(), local.clone());
+                locals.insert(
+                    parameter.name.identifier.clone(),
+                    Local {
+                        place: local.clone(),
+                        may_be_callable: admits_callable(&parameter.ty),
+                    },
+                );
                 local
             })
             .collect();
@@ -372,6 +394,21 @@ impl Compiler<'_> {
                 format!("Datum::list(vec![{}])", values.join(", "))
             }
             ExpressionKind::Ascribe(_, value) => self.evaluate(value, locals),
+            ExpressionKind::Reference { identifier, .. } => {
+                let Some(local) = local_reference(expression, locals) else {
+                    return format!(
+                        "force(source_file, {})",
+                        self.outcome(expression, locals, false)
+                    );
+                };
+                let place = &local.place;
+                if !local.may_be_callable || infinitive_stem(&identifier.name).is_some() {
+                    return format!("{place}.clone()");
+                }
+                let instrumental = expression.annotation.case == Case::Instrumental;
+                let site = expression.annotation.span.start;
+                format!("evaluate_bare(source_file, &{place}, {instrumental}, {site})")
+            }
             _ => format!(
                 "force(source_file, {})",
                 self.outcome(expression, locals, false)
@@ -391,7 +428,10 @@ impl Compiler<'_> {
                     return call;
                 }
                 let value = self.reference(expression, locals);
-                if infinitive_stem(&identifier.name).is_some() {
+                if infinitive_stem(&identifier.name).is_some()
+                    || local_reference(expression, locals)
+                        .is_some_and(|local| !local.may_be_callable)
+                {
                     return format!("Outcome::Return({value})");
                 }
                 let instrumental = expression.annotation.case == Case::Instrumental;
@@ -430,7 +470,7 @@ impl Compiler<'_> {
                     let value = self.evaluate(value, locals);
                     let binding = self.local();
                     let mut locals = locals.clone();
-                    locals.insert(name.identifier.clone(), binding.clone());
+                    locals.insert(name.identifier.clone(), Local::unknown(binding.clone()));
                     let next = self.outcome(second, &locals, tail);
                     format!("{{\nlet {binding} = {value};\n{next}\n}}")
                 } else {
@@ -452,11 +492,8 @@ impl Compiler<'_> {
 
     fn reference(&mut self, expression: &Expression, locals: &Locals) -> String {
         let identifier = expression.reference_name().unwrap();
-        if let Some(local) = reference_names(expression)
-            .iter()
-            .find_map(|name| locals.get(name))
-        {
-            return format!("{local}.clone()");
+        if let Some(local) = local_reference(expression, locals) {
+            return format!("{}.clone()", local.place);
         }
         let offset = expression.annotation.span.start;
         let name = identifier.to_string();
@@ -521,10 +558,7 @@ impl Compiler<'_> {
         locals: &Locals,
     ) -> Option<(Option<LookupId>, Vec<usize>)> {
         expression.reference_name()?;
-        if reference_names(expression)
-            .iter()
-            .any(|name| locals.contains_key(name))
-        {
+        if local_reference(expression, locals).is_some() {
             return None;
         }
         match self.plan_lookup(expression) {
@@ -707,7 +741,7 @@ impl Compiler<'_> {
             PatternKind::Variable(name) => {
                 let local = self.local();
                 writeln!(captures, "let {local} = (*{subject}).clone();").unwrap();
-                locals.insert(name.clone(), local);
+                locals.insert(name.clone(), Local::unknown(local));
             }
             PatternKind::Literal(value) => {
                 let (variant, _) = dynamic_values::primitive_layout(value.primitive_type());
@@ -790,5 +824,20 @@ fn entry_arguments(arity: usize) -> (String, String) {
             "values".into(),
         ),
         None => (String::new(), format!("args.into_array::<{arity}>()")),
+    }
+}
+
+fn local_reference<'a>(expression: &Expression, locals: &'a Locals) -> Option<&'a Local> {
+    reference_names(expression)
+        .iter()
+        .find_map(|name| locals.get(name))
+}
+
+fn admits_callable(ty: &Type) -> bool {
+    // A function body can rely on the shape checked by its call selector.
+    match &ty.kind {
+        TypeKind::Primitive(_) | TypeKind::Named(_) => false,
+        TypeKind::Application(head, _) => admits_callable(head),
+        TypeKind::Variable(_) | TypeKind::Rigid(_) | TypeKind::Function(..) => true,
     }
 }

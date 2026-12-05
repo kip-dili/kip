@@ -69,6 +69,21 @@ fn force(source_file: &std::path::Path, mut outcome: Outcome) -> Datum {
     }
 }
 
+#[inline]
+fn evaluate_bare(
+    source_file: &std::path::Path,
+    value: &Datum,
+    instrumental: bool,
+    site: usize,
+) -> Datum {
+    match value {
+        Datum::Callable(saved) if saved.evaluates_bare(instrumental) => {
+            force(source_file, dispatch(saved.clone(), ArgumentBuffer::Empty, site))
+        }
+        value => value.clone(),
+    }
+}
+
 fn dispatch(saved: Rc<Saved>, supplied: ArgumentBuffer<Supplied>, site: usize) -> Outcome {
     let supplied = if saved.captured.is_empty() {
         supplied
