@@ -557,6 +557,14 @@ fn select_call(
         function.supplied.iter().cloned().chain(arguments).collect()
     };
     let total = supplied.len();
+    let mut inline_order = [0; 8];
+    let mut heap_order;
+    let order = if total <= inline_order.len() {
+        &mut inline_order[..total]
+    } else {
+        heap_order = vec![0; total];
+        &mut heap_order
+    };
     let mut partial = Vec::new();
     let mut best: Option<(u32, Call)> = None;
     for option in &function.options {
@@ -582,22 +590,29 @@ fn select_call(
                 span,
             }));
         }
-        let arranged = arrange_arguments(&option.arguments, &supplied).or_else(|| {
-            (matches!(option.implementation, Implementation::Constructor(_))
-                && exact
+        let score = arrange_arguments(&option.arguments, &supplied, order).or_else(|| {
+            if exact
+                && matches!(option.implementation, Implementation::Constructor(_))
                 && option
                     .arguments
                     .iter()
                     .zip(&supplied)
-                    .all(|(ty, argument)| value_matches(ty, &argument.value)))
-            .then(|| (8, (0..total).collect()))
+                    .all(|(ty, argument)| value_matches(ty, &argument.value))
+            {
+                for (index, entry) in order.iter_mut().enumerate() {
+                    *entry = index;
+                }
+                Some(8)
+            } else {
+                None
+            }
         });
-        if let Some((score, order)) = arranged {
+        if let Some(score) = score {
             if exact {
                 if best.as_ref().is_none_or(|(known, _)| score < *known) {
                     let arguments = order
-                        .into_iter()
-                        .map(|index| Rc::clone(&supplied[index].value))
+                        .iter()
+                        .map(|&index| Rc::clone(&supplied[index].value))
                         .collect();
                     let call = Call {
                         function: Rc::clone(option),
@@ -629,36 +644,56 @@ fn select_call(
     }))))
 }
 
-fn arrange_arguments(types: &[Type], arguments: &[Argument]) -> Option<(u32, Vec<usize>)> {
-    let expected = types
-        .iter()
-        .map(|ty| ty.annotation.case)
-        .collect::<Vec<_>>();
-    let primary = arguments
-        .iter()
-        .map(|argument| argument.cases[0])
-        .collect::<Vec<_>>();
-    if let Some(order) = argument_order(&expected, &primary)
-        && types
+fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]) -> Option<u32> {
+    let mut inline_available = [true; 8];
+    let mut heap_available;
+    let available = if arguments.len() <= inline_available.len() {
+        &mut inline_available[..arguments.len()]
+    } else {
+        heap_available = vec![true; arguments.len()];
+        &mut heap_available
+    };
+
+    let find_primary = |case: Case, available: &[bool]| {
+        arguments
             .iter()
-            .zip(&order)
-            .all(|(ty, &index)| value_matches(ty, &arguments[index].value))
-    {
-        let score = expected
-            .iter()
-            .zip(&order)
-            .map(|(case, &index)| u32::from(*case != primary[index]))
-            .sum();
-        return Some((score, order));
+            .zip(available)
+            .position(|(argument, &unused)| unused && argument.cases[0] == case)
+    };
+    if types.len() == arguments.len() {
+        let mut score = 0;
+        let matched = types.iter().zip(order.iter_mut()).all(|(ty, slot)| {
+            let case = ty.annotation.case;
+            let Some(index) =
+                find_primary(case, available).or_else(|| find_primary(Case::Nominative, available))
+            else {
+                return false;
+            };
+            let argument = &arguments[index];
+            if !value_matches(ty, &argument.value) {
+                return false;
+            }
+            score += u32::from(argument.cases[0] != case);
+            *slot = index;
+            available[index] = false;
+            true
+        });
+        if matched {
+            return Some(score);
+        }
     }
-    let mut available: Vec<_> = (0..arguments.len()).collect();
-    let mut ordered = Vec::new();
+
+    available.fill(true);
+    let mut matched = 0;
     let mut score = 0;
     for ty in types {
-        let Some((position, priority)) = available
+        let Some((index, priority)) = available
             .iter()
             .enumerate()
-            .filter_map(|(position, &index)| {
+            .filter_map(|(index, &unused)| {
+                if !unused {
+                    return None;
+                }
                 let argument = &arguments[index];
                 if !value_matches(ty, &argument.value) {
                     return None;
@@ -682,16 +717,18 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument]) -> Option<(u32, Vec
                 } else {
                     return None;
                 };
-                Some((position, priority))
+                Some((index, priority))
             })
             .min_by_key(|&(_, priority)| priority)
         else {
             continue;
         };
         score += priority;
-        ordered.push(available.remove(position));
+        order[matched] = index;
+        available[index] = false;
+        matched += 1;
     }
-    available.is_empty().then_some((score, ordered))
+    (matched == arguments.len()).then_some(score)
 }
 
 fn value_matches(ty: &Type, value: &Value) -> bool {
