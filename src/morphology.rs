@@ -76,7 +76,25 @@ enum Direction {
 
 #[derive(Default)]
 pub(crate) struct TraversalScratch {
-    active: Vec<(usize, u8)>,
+    active: Vec<Visit>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Visit(usize);
+
+impl Visit {
+    fn enter(self, token: usize) -> Option<Self> {
+        const COUNT_MASK: usize = 0b11;
+        // A token occupies at least four bytes in the token vector, so its
+        // index fits while leaving two bits for the visit count.
+        let token = token << 2;
+        let visit = if self.0 & !COUNT_MASK == token {
+            self.0 + 1
+        } else {
+            token | 1
+        };
+        (visit & COUNT_MASK != 3).then_some(Self(visit))
+    }
 }
 
 impl TraversalScratch {
@@ -321,18 +339,13 @@ impl Morphology {
         tokens
     }
 
-    fn apply(
-        &self,
-        input: &str,
-        direction: Direction,
-        active: &mut Vec<(usize, u8)>,
-    ) -> Vec<String> {
+    fn apply(&self, input: &str, direction: Direction, active: &mut Vec<Visit>) -> Vec<String> {
         struct Frame<'a> {
             state: usize,
             token: usize,
             arcs: ArcCursor<'a>,
             restore_length: usize,
-            previous_visit: (usize, u8),
+            previous_visit: Visit,
         }
 
         let tokens = self.tokenize(input);
@@ -340,14 +353,14 @@ impl Morphology {
         let mut output = String::with_capacity(input.len());
         // Input only advances along a path, so the latest visit to a state
         // counts all active visits to it at the current token.
-        active.resize(self.states.len(), (0, 0));
-        active[0] = (0, 1);
+        active.resize(self.states.len(), Visit::default());
+        active[0] = Visit(1);
         let mut stack = vec![Frame {
             state: 0,
             token: 0,
             arcs: self.arc_cursor(0, tokens.first().map(|(id, _)| *id), direction),
             restore_length: 0,
-            previous_visit: (0, 0),
+            previous_visit: Visit::default(),
         }];
         if self.states[0].accepts && tokens.is_empty() {
             results.push(String::new());
@@ -375,15 +388,10 @@ impl Morphology {
             let next_token = frame.token + consumed;
             let destination = arc.target as usize;
             let previous_visit = active[destination];
-            let visits = if previous_visit.0 == next_token {
-                previous_visit.1
-            } else {
-                0
-            };
-            if visits == 2 {
+            let Some(visit) = previous_visit.enter(next_token) else {
                 continue;
-            }
-            active[destination] = (next_token, visits + 1);
+            };
+            active[destination] = visit;
 
             let restore_length = output.len();
             match write {
