@@ -72,7 +72,7 @@ pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Re
         } else {
             unit.path
                 .to_str()
-                .ok_or("standalone Rust requires UTF-8 source paths")?
+                .ok_or("typed Rust requires UTF-8 source paths")?
         };
         let value = compiler.expression(expression, &HashMap::new())?;
         writeln!(main, "let source_file = {file:?};").unwrap();
@@ -119,5 +119,5 @@ struct Emitter<'a> {
 }
 
 fn unsupported(message: impl std::fmt::Display) -> Box<dyn std::error::Error> {
-    format!("standalone Rust cannot lower {message}").into()
+    format!("typed Rust cannot lower {message}").into()
 }

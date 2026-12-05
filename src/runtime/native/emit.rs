@@ -1,13 +1,15 @@
 //! Turn Kip's resolved executable tree into Rust functions for native compilation.
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::ast::{
-    Annotation, Identifier, Literal, Pattern, PatternKind, Statement, Type, TypeKind,
+    Annotation, ExpressionKind, Identifier, Literal, Pattern, PatternKind, Statement, Type,
+    TypeKind,
 };
 use crate::engine::{BUILTIN_ROOT, Language, SourceStatement};
-use crate::names::infinitive_stem;
+use crate::names::{infinitive_stem, reference_names};
 use crate::source::Span;
 
 use super::super::lowered::{self, Binding, Executable, ExecutableClause, Kind, Reference};
@@ -18,7 +20,7 @@ pub(crate) fn rust(units: &[SourceStatement], entry: &Path, language: Language) 
 
 pub(crate) fn prelude_rust(units: &[SourceStatement]) -> (String, usize) {
     let mut next_global = 0;
-    (module(units, &mut next_global, false, "kip"), next_global)
+    (module(units, &mut next_global, false, None), next_global)
 }
 
 pub(crate) fn linked_rust(
@@ -28,7 +30,7 @@ pub(crate) fn linked_rust(
     prelude_slots: Option<usize>,
 ) -> String {
     let mut next_global = prelude_slots.unwrap_or_default();
-    let mut output = module(units, &mut next_global, prelude_slots.is_some(), "kip");
+    let mut output = module(units, &mut next_global, prelude_slots.is_some(), None);
     entry_point(&mut output, entry, language);
     output
 }
@@ -45,7 +47,8 @@ pub(crate) fn standalone_rust(
         writeln!(output, "// {line}").unwrap();
     }
     let mut next_global = 0;
-    output.push_str(&module(units, &mut next_global, false, "crate"));
+    let reachable = reachable_names(units);
+    output.push_str(&module(units, &mut next_global, false, Some(&reachable)));
     entry_point(&mut output, entry, language);
     embedded_module(
         &mut output,
@@ -89,12 +92,70 @@ fn entry_point(output: &mut String, entry: &Path, language: Language) {
     .unwrap();
 }
 
+fn reachable_names(units: &[SourceStatement]) -> HashSet<Identifier> {
+    let mut functions: HashMap<_, Vec<_>> = HashMap::new();
+    let mut pending = Vec::new();
+    for unit in units {
+        match &unit.statement {
+            Statement::Expression(value) | Statement::Value { value, .. } => pending.push(value),
+            Statement::Function { name, clauses, .. } => {
+                functions
+                    .entry(&name.identifier)
+                    .or_default()
+                    .extend(clauses);
+            }
+            _ => (),
+        }
+    }
+
+    let mut reachable = HashSet::new();
+    while let Some(expression) = pending.pop() {
+        match &expression.kind {
+            ExpressionKind::Reference { .. } => {
+                // Preserve all spelling candidates and all overloads of each name.
+                // Local references may conservatively keep an unrelated global alive.
+                for name in reference_names(expression) {
+                    if let Some(clauses) = functions.get(&name)
+                        && !reachable.contains(&name)
+                    {
+                        pending.extend(clauses.iter().map(|clause| &clause.body));
+                    }
+                    reachable.insert(name);
+                }
+            }
+            ExpressionKind::Apply {
+                function,
+                arguments,
+            } => {
+                pending.push(function);
+                pending.extend(arguments);
+            }
+            ExpressionKind::List(values) => pending.extend(values),
+            ExpressionKind::Bind { value, .. } | ExpressionKind::Ascribe(_, value) => {
+                pending.push(value)
+            }
+            ExpressionKind::Sequence(first, second) => {
+                pending.push(first);
+                pending.push(second);
+            }
+            ExpressionKind::Match { scrutinee, clauses } => {
+                pending.push(scrutinee);
+                pending.extend(clauses.iter().map(|clause| &clause.body));
+            }
+            ExpressionKind::Literal(_) => (),
+        }
+    }
+    reachable
+}
+
 fn module(
     units: &[SourceStatement],
     next_global: &mut usize,
     linked_prelude: bool,
-    scope: &str,
+    reachable: Option<&HashSet<Identifier>>,
 ) -> String {
+    let scope = if reachable.is_some() { "crate" } else { "kip" };
+    let live = |name: &Identifier| reachable.is_none_or(|names| names.contains(name));
     let mut functions = format!(
         "#![allow(unused_imports)]\n\
          use {scope}::ast::{{Annotation, Case, Identifier, Literal, Pattern, PatternKind, PrimitiveType, Type, TypeKind}};\n\
@@ -110,7 +171,12 @@ fn module(
     }
     let mut previous: Option<&Path> = None;
     for (index, unit) in units.iter().enumerate() {
-        if previous != Some(unit.path.as_path()) {
+        let uses_source = reachable.is_none()
+            || matches!(
+                unit.statement,
+                Statement::Value { .. } | Statement::Expression(_)
+            );
+        if uses_source && previous != Some(unit.path.as_path()) {
             previous = Some(unit.path.as_path());
             let path = path_bytes(unit.path.as_os_str());
             let bundled = unit.path.starts_with(BUILTIN_ROOT);
@@ -129,6 +195,10 @@ fn module(
                 clauses,
                 ..
             } => {
+                if !live(&name.identifier) {
+                    initialize.push_str("p.invalidate_globals();\n");
+                    continue;
+                }
                 let (clauses, slots) = lowered::clauses(clauses, parameters, next_global);
                 let block = branches(&clauses, "a.first()", "site");
                 function(&mut functions, &body, slots, &block);
@@ -139,6 +209,10 @@ fn module(
             Statement::PrimitiveFunction {
                 name, parameters, ..
             } => {
+                if !live(&name.identifier) {
+                    initialize.push_str("p.invalidate_globals();\n");
+                    continue;
+                }
                 let name = ident(&name.identifier);
                 let arguments = vector(parameters.iter().map(|parameter| ty(&parameter.ty)));
                 writeln!(initialize, "p.primitive({name}, {arguments});").unwrap();
@@ -147,7 +221,14 @@ fn module(
                 name, constructors, ..
             } => {
                 let owner = ident(&name.identifier);
-                for entry in constructors {
+                let mut entries = constructors
+                    .iter()
+                    .filter(|entry| live(&entry.name.identifier))
+                    .peekable();
+                if entries.peek().is_none() && !constructors.is_empty() {
+                    initialize.push_str("p.invalidate_globals();\n");
+                }
+                for entry in entries {
                     let name = ident(&entry.name.identifier);
                     let fields = vector(entry.fields.iter().map(ty));
                     writeln!(initialize, "p.constructor({name}, {owner}, {fields});").unwrap();

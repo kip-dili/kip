@@ -223,18 +223,21 @@ def build(args, root, directory, env):
         timings |= {"previous_emit_rust": previous_emit, "previous_rustc": previous_rustc}
     warm = {"emit_rust": [], "rustc": [], "kipc_baseline": []}
 
-    def build_standalone():
-        emit, rustc = emit_standalone(args, source, standalone, env, directory)
-        warm["emit_rust"].append(emit)
-        warm["rustc"].append(rustc)
+    def build_standalone(artifact, compiler, prefix=""):
+        emit, rustc = emit_standalone(args, source, artifact, env, directory, compiler)
+        warm[f"{prefix}emit_rust"].append(emit)
+        warm[f"{prefix}rustc"].append(rustc)
 
     def build_baseline():
         command = [args.baseline or args.kipc, "-o", baseline, source]
         warm["kipc_baseline"].append(timed(command, env, directory))
 
+    builders = [lambda: build_standalone(standalone, args.kipc), build_baseline]
+    if args.previous_standalone:
+        warm |= {"previous_emit_rust": [], "previous_rustc": []}
+        builders.append(lambda: build_standalone(previous, args.previous_standalone, "previous_"))
     for repeat in range(args.warm_compiles):
-        order = (build_standalone, build_baseline)
-        for build_program in order if repeat % 2 == 0 else reversed(order):
+        for build_program in builders if repeat % 2 == 0 else reversed(builders):
             build_program()
     source.unlink()
     return input_file, executables, timings, warm

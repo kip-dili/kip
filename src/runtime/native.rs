@@ -323,6 +323,12 @@ impl Program {
         });
     }
 
+    #[cfg(not(kip_frontend))]
+    pub fn invalidate_globals(&mut self) {
+        // Preserve the cache invalidation of a pruned declaration.
+        self.runtime.cached_globals.clear();
+    }
+
     pub fn primitive(&mut self, name: Identifier, arguments: Vec<Type>) {
         self.runtime.register(Definition {
             name,
