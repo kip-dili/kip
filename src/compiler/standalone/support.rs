@@ -29,6 +29,41 @@ impl<T> List<T> {
         self.0.as_deref().map(|node| (&node.first, &node.tail))
     }
 
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        let mut remaining = self;
+        std::iter::from_fn(move || {
+            let (first, rest) = remaining.split_first()?;
+            remaining = rest;
+            Some(first)
+        })
+    }
+
+    pub fn any(&self, predicate: impl FnMut(&T) -> bool) -> bool {
+        self.iter().any(predicate)
+    }
+}
+
+impl<T: Clone> List<T> {
+    pub fn append(&self, tail: &Self) -> Self {
+        if tail.0.is_none() {
+            return self.clone();
+        }
+
+        let left = self.iter().collect::<Vec<_>>();
+        left.into_iter()
+            .rev()
+            .fold(tail.clone(), |tail, first| Self::cons(first.clone(), tail))
+    }
+
+    pub fn reversed(&self) -> Self {
+        self.iter()
+            .cloned()
+            .fold(Self::new(), |tail, first| Self::cons(first, tail))
+    }
+
+    pub fn filter(&self, mut predicate: impl FnMut(&T) -> bool) -> Self {
+        Self::from_vec(self.iter().filter(|item| predicate(item)).cloned().collect())
+    }
 }
 
 impl<T> Clone for List<T> {

@@ -221,8 +221,23 @@ def build(args, root, directory, env):
         previous_emit, previous_rustc = emit_standalone(args, source, previous, env, directory, args.previous_standalone)
         executables["previous-standalone"] = previous
         timings |= {"previous_emit_rust": previous_emit, "previous_rustc": previous_rustc}
+    warm = {"emit_rust": [], "rustc": [], "kipc_baseline": []}
+
+    def build_standalone():
+        emit, rustc = emit_standalone(args, source, standalone, env, directory)
+        warm["emit_rust"].append(emit)
+        warm["rustc"].append(rustc)
+
+    def build_baseline():
+        command = [args.baseline or args.kipc, "-o", baseline, source]
+        warm["kipc_baseline"].append(timed(command, env, directory))
+
+    for repeat in range(args.warm_compiles):
+        order = (build_standalone, build_baseline)
+        for build_program in order if repeat % 2 == 0 else reversed(order):
+            build_program()
     source.unlink()
-    return input_file, executables, timings
+    return input_file, executables, timings, warm
 
 
 def verify_original_program(args, root, directory, env, native_env):
@@ -249,7 +264,7 @@ def replace_input(path, case):
 def benchmark(args, root, directory, env):
     small_cases = list(original_cases(root)) + list(edge_cases()) + list(randomized(args.seed))
     large_cases = list(ring_cases(root))
-    input_file, executables, compile_times = build(args, root, directory, env)
+    input_file, executables, compile_times, warm_compile_times = build(args, root, directory, env)
     native_env = {name: value for name, value in env.items() if not name.startswith("KIPC_")}
     native_env["PATH"] = ""
     settings = {name: (binary, native_env) for name, binary in executables.items()}
@@ -298,7 +313,9 @@ def benchmark(args, root, directory, env):
                 metrics[name].append(execute(name, case, repeat))
         print(case.name, case.expected, {name: round(statistics.median(values), 6) for name, values in metrics.items()}, flush=True)
     print("compile seconds", {name: round(value, 6) for name, value in compile_times.items()}, flush=True)
-    return {"seed": args.seed, "verified": len(small_cases) + len(large_cases) + 1, "compile": compile_times, "times": timings}
+    if args.warm_compiles:
+        print("warm compile seconds", {name: round(statistics.median(values), 6) for name, values in warm_compile_times.items()}, flush=True)
+    return {"seed": args.seed, "verified": len(small_cases) + len(large_cases) + 1, "compile": compile_times, "warm_compile": warm_compile_times, "times": timings}
 
 
 def main():
@@ -313,12 +330,15 @@ def main():
     parser.add_argument("--haskell-data-dir", type=Path)
     parser.add_argument("--seed", type=lambda value: int(value, 0), default=0xC236DC49)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--warm-compiles", type=int, default=0, help="repeated builds after warming the caches")
     parser.add_argument("--check-only", action="store_true", help="verify once per large case")
     parser.add_argument("--oracle-only", action="store_true", help="check generated data without compiler or interpreter")
     parser.add_argument("--json", type=Path, help="write individual timing measurements")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.warm_compiles < 0:
+        parser.error("--warm-compiles must be nonnegative")
     if not args.kipc and not args.oracle_only:
         parser.error("--kipc is required unless --oracle-only is selected")
     root = args.root.resolve()

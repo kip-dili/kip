@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::path::Path;
 
 use crate::ast::{
     Clause, Expression, ExpressionKind, Identifier, Literal, Pattern, PatternKind, PrimitiveType,
@@ -318,6 +319,12 @@ impl Emitter<'_> {
             }
             Statement::PrimitiveFunction { .. } => primitive(name, args, result),
             Statement::Function { .. } => {
+                if self.units[unit].path.strip_prefix(BUILTIN_ROOT).ok()
+                    == Some(Path::new("temel/liste.kip"))
+                    && let Some(call) = list_operation(name, args)
+                {
+                    return Ok(call);
+                }
                 self.pending.insert(unit);
                 let args = std::iter::once("source_file")
                     .chain(args.iter().map(String::as_str))
@@ -512,6 +519,21 @@ impl Emitter<'_> {
         let id = self.next_local;
         self.next_local += 1;
         format!("v{id}")
+    }
+}
+
+// Lower the bundled definitions to equivalent iterations over typed lists.
+fn list_operation(name: &Identifier, args: &[String]) -> Option<String> {
+    match (name.qualifiers.as_slice(), name.name.as_ref(), args) {
+        ([], "birleşim", [left, right]) => Some(format!("{left}.append(&{right})")),
+        ([], "ters", [list]) => Some(format!("{list}.reversed()")),
+        ([], "filtre", [list, predicate]) => Some(format!(
+            "{list}.filter(|item| {predicate}((*item).clone()))"
+        )),
+        ([], "herhangi", [list, predicate]) => {
+            Some(format!("{list}.any(|item| {predicate}((*item).clone()))"))
+        }
+        _ => None,
     }
 }
 

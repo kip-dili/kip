@@ -248,6 +248,7 @@ cache. Set `KIPC_CACHE_DIR` to select the cache directory. `--runtime PATH`
 ```bash
 python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc
 python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
+python3 benchmarks/native/standalone.py --kipc target/release/kipc --warm-compiles 3
 ```
 
 ### Language Server (kip-lsp)

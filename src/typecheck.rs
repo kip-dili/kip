@@ -156,17 +156,30 @@ pub struct FunctionHeader {
 pub struct Checked {
     pub ty: Option<Term>,
     pub references: Vec<Reference>,
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+        allow(dead_code)
+    )]
     pub(crate) calls: Vec<ResolvedCall>,
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+    allow(dead_code)
+)]
 pub(crate) struct ResolvedCall {
+    // The standalone emitter keeps the checked syntax tree in place until emission.
     pub site: usize,
     pub target: CallTarget,
     pub result: Term,
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+    allow(dead_code)
+)]
 pub(crate) enum CallTarget {
     Local(Identifier),
     Value(Identifier),
@@ -177,6 +190,7 @@ pub(crate) enum CallTarget {
     },
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only)))]
 impl Checker {
     pub(crate) fn predeclare_unit(&mut self, unit: usize, statement: &Statement) {
         self.unit = Some(unit);
@@ -190,7 +204,9 @@ impl Checker {
         self.unit = None;
         result
     }
+}
 
+impl Checker {
     pub fn headers(&self, name: &Identifier) -> &[FunctionHeader] {
         self.headers.get(name).map_or(&[], Vec::as_slice)
     }
