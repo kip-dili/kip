@@ -124,6 +124,7 @@ struct Signature {
     effect: bool,
     constructor: bool,
     declaration: Span,
+    unit: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +141,7 @@ pub struct Checker {
     types: HashMap<Identifier, usize>,
     constructors: HashMap<Identifier, Vec<Identifier>>,
     headers: HashMap<Identifier, Vec<FunctionHeader>>,
+    unit: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,9 +156,41 @@ pub struct FunctionHeader {
 pub struct Checked {
     pub ty: Option<Term>,
     pub references: Vec<Reference>,
+    pub(crate) calls: Vec<ResolvedCall>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ResolvedCall {
+    pub site: usize,
+    pub target: CallTarget,
+    pub result: Term,
+}
+
+#[derive(Debug)]
+pub(crate) enum CallTarget {
+    Local(Identifier),
+    Value(Identifier),
+    Definition {
+        unit: usize,
+        name: Identifier,
+        order: Vec<Option<usize>>,
+    },
 }
 
 impl Checker {
+    pub(crate) fn predeclare_unit(&mut self, unit: usize, statement: &Statement) {
+        self.unit = Some(unit);
+        self.predeclare(statement);
+        self.unit = None;
+    }
+
+    pub(crate) fn check_unit(&mut self, unit: usize, statement: &Statement) -> Result<Checked> {
+        self.unit = Some(unit);
+        let result = self.check(statement);
+        self.unit = None;
+        result
+    }
+
     pub fn headers(&self, name: &Identifier) -> &[FunctionHeader] {
         self.headers.get(name).map_or(&[], Vec::as_slice)
     }
@@ -206,6 +240,7 @@ impl Checker {
                     result.as_ref(),
                     *infinitive,
                     None,
+                    self.unit,
                 ),
             );
         }
@@ -279,6 +314,7 @@ impl Checker {
                             effect: false,
                             constructor: true,
                             declaration: constructor.name.annotation.span,
+                            unit: self.unit,
                         },
                     ));
                 }
@@ -312,6 +348,7 @@ impl Checker {
                         Some(result),
                         *infinitive,
                         None,
+                        self.unit,
                     ),
                 );
                 self.record_header(
@@ -377,6 +414,7 @@ impl Checker {
                         result.as_ref(),
                         *infinitive,
                         inferred.as_ref(),
+                        self.unit,
                     ),
                 );
                 let return_type = result
@@ -457,7 +495,9 @@ impl Checker {
     fn insert_signature(&mut self, name: &Identifier, signature: Signature) {
         let existing = self.signatures.entry(name.clone()).or_default();
         if let Some(index) = existing.iter().position(|previous| {
-            previous.declaration == signature.declaration && previous.cases == signature.cases
+            previous.unit == signature.unit
+                && previous.declaration == signature.declaration
+                && previous.cases == signature.cases
         }) {
             existing[index] = signature;
         } else {
@@ -470,6 +510,7 @@ struct Inference<'a> {
     checker: &'a Checker,
     solver: Solver,
     references: Vec<Reference>,
+    calls: Vec<ResolvedCall>,
     verb_functions: HashSet<Identifier>,
 }
 
@@ -479,6 +520,7 @@ impl<'a> Inference<'a> {
             checker,
             solver: Solver::default(),
             references: Vec::new(),
+            calls: Vec::new(),
             verb_functions: HashSet::new(),
         }
     }
@@ -487,9 +529,13 @@ impl<'a> Inference<'a> {
         for reference in &mut self.references {
             reference.ty = self.solver.resolve(&reference.ty);
         }
+        for call in &mut self.calls {
+            call.result = self.solver.resolve(&call.result);
+        }
         Checked {
             ty: ty.map(|ty| self.solver.resolve(ty)),
             references: self.references,
+            calls: self.calls,
         }
     }
 
@@ -604,6 +650,7 @@ impl<'a> Inference<'a> {
                     TypeErrorKind::Argument { expected, found }
                 })?;
             }
+            self.record_call(expression, &result, || CallTarget::Local(name.clone()));
             return Ok(result);
         }
         let mut options = Vec::new();
@@ -618,6 +665,7 @@ impl<'a> Inference<'a> {
                         })?;
                     }
                     self.record(name, &result, span);
+                    self.record_call(expression, &result, || CallTarget::Value(name.clone()));
                     return Ok(result);
                 }
                 break;
@@ -730,10 +778,18 @@ impl<'a> Inference<'a> {
                 }
                 let checkpoint = self.solver.checkpoint();
                 let saved = self.references.len();
+                let saved_calls = self.calls.len();
                 let choice = self.apply_signature(signature, arguments, &mapping, locals, expected);
                 match choice {
                     Ok(ty) if !direct || effects || !signature.effect => {
                         self.record(name, &ty, span);
+                        if let Some(unit) = signature.unit {
+                            self.record_call(expression, &ty, || CallTarget::Definition {
+                                unit,
+                                name: name.clone(),
+                                order: mapping,
+                            });
+                        }
                         return Ok(ty);
                     }
                     Ok(_) => pure_effect = true,
@@ -747,6 +803,7 @@ impl<'a> Inference<'a> {
                 }
                 self.solver.rollback(checkpoint);
                 self.references.truncate(saved);
+                self.calls.truncate(saved_calls);
             }
         }
         if pure_effect {
@@ -766,9 +823,11 @@ impl<'a> Inference<'a> {
         for argument in arguments {
             let checkpoint = self.solver.checkpoint();
             let saved = self.references.len();
+            let saved_calls = self.calls.len();
             let result = self.infer(argument, locals, None, false);
             self.solver.rollback(checkpoint);
             self.references.truncate(saved);
+            self.calls.truncate(saved_calls);
             if let Err(error) = result
                 && matches!(
                     error.kind,
@@ -943,6 +1002,21 @@ impl<'a> Inference<'a> {
         });
     }
 
+    fn record_call(
+        &mut self,
+        expression: &Expression,
+        result: &Term,
+        target: impl FnOnce() -> CallTarget,
+    ) {
+        if self.checker.unit.is_some() {
+            self.calls.push(ResolvedCall {
+                site: std::ptr::from_ref(expression).addr(),
+                target: target(),
+                result: result.clone(),
+            });
+        }
+    }
+
     fn require(
         &mut self,
         expected: &Term,
@@ -984,6 +1058,7 @@ fn signature(
     result: Option<&Type>,
     effect: bool,
     inferred: Option<&Term>,
+    unit: Option<usize>,
 ) -> Signature {
     let mut solver = Solver::default();
     let mut variables = HashMap::new();
@@ -1008,6 +1083,7 @@ fn signature(
         effect,
         constructor: false,
         declaration,
+        unit,
     }
 }
 

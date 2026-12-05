@@ -1,5 +1,6 @@
 //! Command-line driver for Kip's native compiler on x86-64 Linux.
 mod sdk;
+mod standalone;
 
 use sdk::Sdk;
 use std::ffi::{OsStr, OsString};
@@ -14,11 +15,20 @@ use crate::runtime::native;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust] [--runtime PATH] [--lang tr|en] FILE\n\
+const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust] [--runtime PATH] [--lang tr|en] FILE\n\
      Compile a Kip module to an x86-64 Linux executable.\n\
      --emit=rust writes the generated Rust source. Omit -o to emit it on stdout.\n\
+     --emit=standalone-rust writes typed Rust for use with rustc alone.\n\
      --runtime selects the matching libkip.rlib or its Cargo profile directory.\n\
      KIPC_RUNTIME and KIPC_RUSTC override the default link-time runtime and compiler.";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Format {
+    #[default]
+    Executable,
+    LinkedRust,
+    StandaloneRust,
+}
 
 #[derive(Default)]
 struct Options {
@@ -26,7 +36,7 @@ struct Options {
     output: Option<PathBuf>,
     include_dirs: Vec<PathBuf>,
     no_prelude: bool,
-    emit_rust: bool,
+    format: Format,
     runtime: Option<PathBuf>,
     language: Language,
 }
@@ -76,7 +86,11 @@ fn options() -> Result<Option<Options>> {
                     continue;
                 }
                 Some("--emit=rust") => {
-                    result.emit_rust = true;
+                    result.format = Format::LinkedRust;
+                    continue;
+                }
+                Some("--emit=standalone-rust") => {
+                    result.format = Format::StandaloneRust;
                     continue;
                 }
                 Some("-o" | "--output") => {
@@ -131,9 +145,15 @@ fn compile(options: &Options) -> Result<()> {
     };
     let input = engine.prepare_file(&options.input)?;
     engine.check_statements(&input)?;
-    if options.emit_rust && options.output.is_none() {
-        prelude.extend(input);
-        let rust = native::rust(&prelude, &options.input, options.language);
+    let emit_rust = || {
+        if options.format == Format::StandaloneRust {
+            return standalone::rust(&prelude, &input);
+        }
+        let units: Vec<_> = prelude.iter().chain(&input).cloned().collect();
+        Ok(native::rust(&units, &options.input, options.language))
+    };
+    if options.format != Format::Executable && options.output.is_none() {
+        let rust = emit_rust()?;
         io::stdout().lock().write_all(rust.as_bytes())?;
         return Ok(());
     }
@@ -158,12 +178,8 @@ fn compile(options: &Options) -> Result<()> {
         .prefix(".kipc-")
         .tempdir_in(parent)?;
     let source = directory.path().join("program.rs");
-    let deliverable = if options.emit_rust {
-        prelude.extend(input);
-        fs::write(
-            &source,
-            native::rust(&prelude, &options.input, options.language),
-        )?;
+    let deliverable = if options.format != Format::Executable {
+        fs::write(&source, emit_rust()?)?;
         source
     } else {
         let executable = directory.path().join("program");
