@@ -84,9 +84,32 @@ impl ListRegions {
         })
     }
 
-    pub(super) fn emit(&self, out: &mut String, reachable: &BTreeSet<DefinitionId>) {
+    pub(super) fn emit(
+        &self,
+        out: &mut String,
+        reachable: &BTreeSet<DefinitionId>,
+        keys: &BTreeMap<DefinitionId, usize>,
+        scored: &BTreeSet<DefinitionId>,
+        predicate_units: &BTreeSet<usize>,
+    ) -> bool {
         if !reachable.iter().any(|id| self.0.contains_key(id)) {
-            return;
+            return false;
+        }
+        let predicates: Vec<_> = keys
+            .iter()
+            .filter(|(id, _)| {
+                id.constructor.is_none()
+                    && scored.contains(id)
+                    && predicate_units.contains(&id.unit)
+            })
+            .map(|(id, &key)| (key, id.unit))
+            .collect();
+        let stage_predicates = !predicates.is_empty()
+            && reachable
+                .iter()
+                .any(|id| matches!(self.0.get(id), Some(Plan::Filter { .. })));
+        if stage_predicates {
+            emit_predicate_selection(out, &predicates);
         }
         writeln!(
             out,
@@ -165,25 +188,99 @@ fn rebuild_certified_list(heads: Vec<&Datum>, tail: Datum) -> Datum {{
                         .map(|tag| format!("Datum::C{tag}"))
                         .collect::<Vec<_>>()
                         .join(" | ");
-                    writeln!(out, "
-    let (mut heads, rebuilt) = certified_list_spine(list)?;
+                    writeln!(
+                        out,
+                        "    let syntax = Syntax {{ primary: {}, available: {}, flexible: {} }};",
+                        syntax.primary(),
+                        syntax.available(),
+                        syntax.flexible()
+                    )
+                    .unwrap();
+                    if stage_predicates {
+                        out.push_str(
+                            "    let scalar = prepared_integer_predicate(saved, syntax);\n",
+                        );
+                    }
+                    out.push_str(
+                        r"    let (mut heads, rebuilt) = certified_list_spine(list)?;
     let original_len = heads.len();
-    heads.retain(|head| {{
-        let supplied = Supplied {{
-            value: (*head).clone(),
-            syntax: Syntax {{ primary: {}, available: {}, flexible: {} }},
-        }};
+    heads.retain(|head| {
+",
+                    );
+                    if stage_predicates {
+                        out.push_str(
+                            r"        if let (Some(predicate), Datum::Integer(head)) = (&scalar, head) {
+            return predicate(head);
+        }
+",
+                        );
+                    }
+                    writeln!(
+                        out,
+                        r"        let supplied = Supplied {{ value: (*head).clone(), syntax }};
         let result = force(source_file, dispatch(Rc::clone(saved), ArgumentBuffer::One([supplied]), {site}));
         matches!(result, {truth})
     }});
     if rebuilt && heads.len() == original_len {{ return Some(list.clone()); }}
-    Some(rebuild_certified_list(heads, Datum::C{NIL}))
-", syntax.primary(), syntax.available(), syntax.flexible()).unwrap();
+    Some(rebuild_certified_list(heads, Datum::C{NIL}))",
+                    )
+                    .unwrap();
                 }
             }
             out.push_str("}\n");
         }
+        stage_predicates
     }
+}
+
+// Exact matching only observes the supplied case and the Integer layout. A
+// probe can resolve the target for every Integer head without entering it.
+fn emit_predicate_selection(out: &mut String, predicates: &[(usize, usize)]) {
+    let match_keys = predicates
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    writeln!(out, "
+fn prepared_integer_predicate(saved: &Saved, syntax: Syntax) -> Option<impl Fn(&Integer) -> bool + '_> {{
+    let [first] = saved.captured.as_slice() else {{ return None; }};
+    let Datum::Integer(captured) = &first.value else {{ return None; }};
+    let choices = family_choices(saved.family);
+    if !choices.iter().any(|&key| matches!(key, {match_keys})) {{ return None; }}
+
+    let probe = [
+        first.clone(),
+        Supplied {{ value: Datum::Integer(Integer::from(0i64)), syntax }},
+    ];
+    let mut best = None;
+    for (position, &key) in choices.iter().enumerate() {{
+        if !saved.allows(position) || DEFINITIONS[key].arity != 2 {{ continue; }}
+        let mut order = [0; 2];
+        let Some(score) = score(key, &probe, &mut order) else {{ continue; }};
+        if best.is_none_or(|(previous, _, _)| score < previous) {{
+            best = Some((score, key, order));
+        }}
+        if score == 0 {{ break; }}
+    }}
+    let (_, key, [first, _]) = best?;
+    let predicate: fn(Integer, Integer) -> bool = match key {{"
+    ).unwrap();
+    for (key, unit) in predicates {
+        writeln!(out, "        {key} => direct_scalar::scalar_{unit},").unwrap();
+    }
+    out.push_str(
+        r"        _ => return None,
+    };
+    Some(move |head: &Integer| {
+        if first == 0 {
+            predicate(captured.clone(), head.clone())
+        } else {
+            predicate(head.clone(), captured.clone())
+        }
+    })
+}
+",
+    );
 }
 
 struct Analysis<'a> {

@@ -54,7 +54,7 @@ pub(in crate::compiler) fn rust(
     language: Language,
 ) -> Result<String> {
     let units: Vec<_> = prelude.iter().chain(input).collect();
-    let (scalars, scalar_units) = super::elaborate(prelude, input)
+    let (scalars, scalar_units, scalar_predicates) = super::elaborate(prelude, input)
         .map(|checked| super::scalar_codegen::generate(&units, &checked))
         .unwrap_or_default();
     let last_declaration = units
@@ -83,6 +83,7 @@ pub(in crate::compiler) fn rust(
         static_calls: StaticCalls::default(),
         callable_families: BTreeSet::new(),
         scalar_units,
+        scalar_predicates,
         scalar_used: false,
         last_declaration,
         local: 0,
@@ -115,6 +116,7 @@ struct Compiler<'a> {
     static_calls: StaticCalls,
     callable_families: BTreeSet<usize>,
     scalar_units: BTreeSet<usize>,
+    scalar_predicates: BTreeSet<usize>,
     scalar_used: bool,
     last_declaration: usize,
     local: usize,
@@ -314,7 +316,13 @@ impl Compiler<'_> {
             self.lookup.families(),
         );
         self.membership.emit(output, &definitions);
-        self.list_regions.emit(output, &definitions);
+        self.scalar_used |= self.list_regions.emit(
+            output,
+            &definitions,
+            &keys,
+            &scored,
+            &self.scalar_predicates,
+        );
         if letters {
             output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
             crate::runtime::emit::letter_ranges(output);

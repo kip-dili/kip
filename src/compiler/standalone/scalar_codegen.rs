@@ -15,7 +15,7 @@ type Calls<'a> = HashMap<usize, &'a ResolvedCall>;
 pub(super) fn generate(
     units: &[&SourceStatement],
     checked: &[Checked],
-) -> (String, BTreeSet<usize>) {
+) -> (String, BTreeSet<usize>, BTreeSet<usize>) {
     let calls: Calls<'_> = checked
         .iter()
         .flat_map(|unit| &unit.calls)
@@ -23,6 +23,7 @@ pub(super) fn generate(
         .collect();
     let mut bodies = BTreeMap::new();
     let mut entries = BTreeSet::new();
+    let mut predicates = BTreeSet::new();
     let mut source = String::from("\nmod direct_scalar {\nuse super::{Datum, Integer};\n");
     for (unit, kind) in certify::functions(units, checked, &calls) {
         let Some(body) = Body::generate(units, &calls, unit, kind) else {
@@ -46,15 +47,18 @@ pub(super) fn generate(
         bodies.insert(unit, body.source);
         entry(&mut source, unit, kind, body.arity);
         entries.insert(unit);
+        if kind == ScalarResult::Boolean && body.arity == 2 {
+            predicates.insert(unit);
+        }
     }
     if entries.is_empty() {
-        return (String::new(), entries);
+        return (String::new(), entries, predicates);
     }
     for body in bodies.values() {
         source.push_str(body);
     }
     source.push_str("}\n");
-    (source, entries)
+    (source, entries, predicates)
 }
 
 fn entry(source: &mut String, unit: usize, kind: ScalarResult, arity: usize) {
@@ -146,7 +150,7 @@ impl Body {
         };
         let result = rust_type(result);
         let source = format!(
-            "fn scalar_{unit}({}) -> {result} {{\n{body}\n}}\n",
+            "pub(super) fn scalar_{unit}({}) -> {result} {{\n{body}\n}}\n",
             declarations.join(", "),
         );
         Some(Self {
