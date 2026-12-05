@@ -94,12 +94,12 @@ impl Layouts {
         self.definitions[&definition]
     }
 
-    pub(super) fn construct(&self, tag: usize, arguments: &str) -> String {
+    pub(super) fn construct(&self, tag: usize, array: &str) -> String {
         let count = self.constructors[tag].cases.len();
         if count == 0 {
             format!("Datum::C{tag}")
         } else {
-            format!("Datum::C{tag}(Rc::new({arguments}.into_array::<{count}>()))")
+            format!("Datum::C{tag}(Rc::new({array}))")
         }
     }
 

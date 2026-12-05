@@ -20,7 +20,7 @@ use super::dispatch::{Binding, Catalog, DefinitionId, DefinitionKind, EpochBindi
 use super::dynamic_lookup::{LookupId, LookupTable, Target};
 use super::dynamic_primitives::{self, Constructors};
 use super::dynamic_values::{self, Layouts};
-use super::static_calls::StaticCalls;
+use super::static_calls::{StaticCalls, inline_argument_variant};
 
 type Locals = HashMap<Identifier, String>;
 
@@ -221,9 +221,10 @@ impl Compiler<'_> {
             let definition = self.catalog.definition(id);
             match definition.kind {
                 DefinitionKind::Function => {
+                    let (unpack, array) = entry_arguments(definition.domains.len());
                     writeln!(
                         entry,
-                        "{key} => body_{}(source_file, args.into_array(), site),",
+                        "{key} => {{ {unpack} body_{}(source_file, {array}, site) }},",
                         id.unit
                     )
                     .unwrap();
@@ -241,8 +242,14 @@ impl Compiler<'_> {
                     .unwrap();
                 }
                 DefinitionKind::Constructor => {
-                    let value = self.layouts.construct(self.layouts.tag(id), "args");
-                    writeln!(entry, "{key} => Outcome::Return({value}),").unwrap();
+                    let arity = definition.domains.len();
+                    let (unpack, array) = if arity == 0 {
+                        (String::new(), "[]".to_owned())
+                    } else {
+                        entry_arguments(arity)
+                    };
+                    let value = self.layouts.construct(self.layouts.tag(id), &array);
+                    writeln!(entry, "{key} => {{ {unpack} Outcome::Return({value}) }},").unwrap();
                 }
             }
             self.score_function(output, &mut scores, id, key);
@@ -768,5 +775,20 @@ impl Compiler<'_> {
         let local = self.local;
         self.local += 1;
         format!("local_{local}")
+    }
+}
+
+fn entry_arguments(arity: usize) -> (String, String) {
+    // Tail producers use the buffer variant for the supplied arity.
+    match inline_argument_variant(arity) {
+        Some("Empty") => (
+            "let ArgumentBuffer::Empty = args else { unreachable!() };".into(),
+            "[]".into(),
+        ),
+        Some(variant) => (
+            format!("let ArgumentBuffer::{variant}(values) = args else {{ unreachable!() }};"),
+            "values".into(),
+        ),
+        None => (String::new(), format!("args.into_array::<{arity}>()")),
     }
 }

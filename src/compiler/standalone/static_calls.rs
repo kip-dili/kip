@@ -217,7 +217,12 @@ impl StaticCall {
             Leaf::Direct { id, order } => {
                 let key = keys[id];
                 let arguments = ordered_arguments(output, order);
-                let buffer = format!("ArgumentBuffer::collect({arguments}.into_iter())");
+                let arity = order.len();
+                let buffer = match inline_argument_variant(arity) {
+                    Some("Empty") => "ArgumentBuffer::Empty".to_owned(),
+                    Some(variant) => format!("ArgumentBuffer::{variant}({arguments})"),
+                    None => format!("ArgumentBuffer::collect({arguments}.into_iter())"),
+                };
                 match catalog.definition(*id).kind {
                     DefinitionKind::Function => {
                         write!(
@@ -235,7 +240,7 @@ impl StaticCall {
                         .unwrap();
                     }
                     DefinitionKind::Constructor => {
-                        let value = layouts.construct(layouts.tag(*id), &buffer);
+                        let value = layouts.construct(layouts.tag(*id), &arguments);
                         write!(output, "Outcome::Return({value})").unwrap();
                     }
                 }
@@ -266,6 +271,10 @@ impl StaticCall {
             }
         }
     }
+}
+
+pub(super) fn inline_argument_variant(arity: usize) -> Option<&'static str> {
+    ["Empty", "One", "Two", "Three"].get(arity).copied()
 }
 
 fn ordered_arguments(output: &mut String, order: &[usize]) -> String {
