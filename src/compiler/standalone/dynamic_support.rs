@@ -10,13 +10,55 @@ struct Supplied {
 
 struct Saved {
     family: usize,
-    viable: Option<Rc<[bool]>>,
-    captured: Vec<Supplied>,
+    viable: Option<Viable>,
+    captured: Captured,
+}
+
+enum Viable {
+    Static(&'static [bool]),
+    Dynamic(Rc<[bool]>),
+}
+
+enum Captured {
+    Empty,
+    One(Supplied),
+    Many(Vec<Supplied>),
+}
+
+impl Captured {
+    fn collect(mut args: impl ExactSizeIterator<Item = Supplied>) -> Self {
+        match args.len() {
+            0 => Self::Empty,
+            1 => Self::One(args.next().unwrap()),
+            _ => Self::Many(args.collect()),
+        }
+    }
+
+    fn from_buffer(args: ArgumentBuffer<Supplied>) -> Self {
+        match args {
+            ArgumentBuffer::Empty => Self::Empty,
+            ArgumentBuffer::One([arg]) => Self::One(arg),
+            ArgumentBuffer::Heap(mut args) if args.len() == 1 => Self::One(args.pop().unwrap()),
+            args => Self::Many(args.into_vec()),
+        }
+    }
+
+    fn as_slice(&self) -> &[Supplied] {
+        match self {
+            Self::Empty => &[],
+            Self::One(arg) => std::slice::from_ref(arg),
+            Self::Many(args) => args,
+        }
+    }
 }
 
 impl Saved {
     fn allows(&self, position: usize) -> bool {
-        self.viable.as_ref().is_none_or(|allowed| allowed[position])
+        match &self.viable {
+            None => true,
+            Some(Viable::Static(allowed)) => allowed[position],
+            Some(Viable::Dynamic(allowed)) => allowed[position],
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -140,8 +182,8 @@ fn dispatch(saved: Rc<Saved>, supplied: ArgumentBuffer<Supplied>, site: usize) -
     }
     Outcome::Return(Datum::Callable(Rc::new(Saved {
         family: saved.family,
-        viable: Some(viable.into()),
-        captured: supplied.into_vec(),
+        viable: Some(Viable::Dynamic(viable.into())),
+        captured: Captured::from_buffer(supplied),
     })))
 }
 

@@ -222,7 +222,7 @@ impl Compiler<'_> {
         let count = self.lookup.families().len();
         writeln!(output, "_ => unreachable!(),\n}}\n}}\n\
             fn new_callable(family: usize) -> Datum {{\n\
-            std::thread_local! {{ static SAVED: [Rc<Saved>; {count}] = std::array::from_fn(|family| Rc::new(Saved {{ family, viable: None, captured: Vec::new() }})); }}\n\
+            std::thread_local! {{ static SAVED: [Rc<Saved>; {count}] = std::array::from_fn(|family| Rc::new(Saved {{ family, viable: None, captured: Captured::Empty }})); }}\n\
             SAVED.with(|saved| Datum::Callable(saved[family].clone()))\n}}\n").unwrap();
         let constructors = Constructors {
             boolean: "Datum::boolean",
@@ -279,8 +279,13 @@ impl Compiler<'_> {
         scores.push_str("_ => unreachable!(),\n}\n}\n");
         output.push_str(&entry);
         output.push_str(&scores);
-        self.static_calls
-            .emit(output, &keys, &self.catalog, &self.layouts);
+        self.static_calls.emit(
+            output,
+            &keys,
+            &self.catalog,
+            &self.layouts,
+            self.lookup.families(),
+        );
         self.membership.emit(output, &definitions);
         self.list_regions.emit(output, &definitions);
         if letters {

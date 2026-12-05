@@ -116,9 +116,10 @@ impl StaticCalls {
         keys: &BTreeMap<DefinitionId, usize>,
         catalog: &Catalog<'_>,
         layouts: &Layouts,
+        families: &[Vec<DefinitionId>],
     ) {
         for (id, call) in self.calls.iter().enumerate() {
-            call.emit(id, output, keys, catalog, layouts);
+            call.emit(id, output, keys, catalog, layouts, &families[call.family]);
         }
     }
 }
@@ -131,6 +132,7 @@ impl StaticCall {
         keys: &BTreeMap<DefinitionId, usize>,
         catalog: &Catalog<'_>,
         layouts: &Layouts,
+        choices: &[DefinitionId],
     ) {
         let arity = self.syntax.len();
         writeln!(
@@ -139,7 +141,7 @@ impl StaticCall {
         )
         .unwrap();
         if let Node::Leaf(leaf) = &self.dag.nodes[self.dag.root] {
-            self.emit_leaf(output, leaf, keys, catalog, layouts);
+            self.emit_leaf(output, leaf, keys, catalog, layouts, choices);
             output.push_str("\n}\n");
             return;
         }
@@ -172,7 +174,7 @@ impl StaticCall {
         for (node, choice) in self.dag.nodes.iter().enumerate() {
             if let Node::Leaf(leaf) = choice {
                 writeln!(output, "{node} => {{").unwrap();
-                self.emit_leaf(output, leaf, keys, catalog, layouts);
+                self.emit_leaf(output, leaf, keys, catalog, layouts, choices);
                 output.push_str("\n}\n");
             }
         }
@@ -212,6 +214,7 @@ impl StaticCall {
         keys: &BTreeMap<DefinitionId, usize>,
         catalog: &Catalog<'_>,
         layouts: &Layouts,
+        choices: &[DefinitionId],
     ) {
         match leaf {
             Leaf::Direct { id, order } => {
@@ -246,11 +249,16 @@ impl StaticCall {
                 }
             }
             Leaf::Partial { candidates } => {
-                let allowed = candidates
+                // Saved callables index masks by their original family order.
+                let allowed = choices
                     .iter()
-                    .map(|id| keys[id].to_string())
-                    .collect::<Vec<_>>()
-                    .join(" | ");
+                    .map(|id| candidates.contains(id))
+                    .collect::<Vec<_>>();
+                let viable = if allowed.iter().all(|&allowed| allowed) {
+                    "None".to_owned()
+                } else {
+                    format!("Some(Viable::Static(&{allowed:?}))")
+                };
                 let syntax = self
                     .syntax
                     .iter()
@@ -262,7 +270,7 @@ impl StaticCall {
                 let family = self.family;
                 write!(
                     output,
-                    "Outcome::Return(Datum::Callable(Rc::new(Saved {{\n                     family: {family},\n                     viable: Some(family_choices({family}).iter().map(|&key| matches!(key, {allowed})).collect::<Vec<_>>().into()),\n                     captured: args.into_iter().zip([{syntax}]).map(|(value, syntax)| Supplied {{ value, syntax }}).collect(),\n                     }})))"
+                    "Outcome::Return(Datum::Callable(Rc::new(Saved {{\n                     family: {family},\n                     viable: {viable},\n                     captured: Captured::collect(args.into_iter().zip([{syntax}]).map(|(value, syntax)| Supplied {{ value, syntax }})),\n                     }})))"
                 )
                 .unwrap();
             }
