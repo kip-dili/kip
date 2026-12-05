@@ -171,6 +171,8 @@ pub struct Runtime<I, O> {
     output: O,
     values: Environment,
     definitions: HashMap<Identifier, Vec<Rc<Definition>>>,
+    global_sites: usize,
+    cached_globals: Vec<Option<RcValue>>,
     active_definition: Option<Rc<Definition>>,
     pub current_file: Option<PathBuf>,
     pub args: Vec<String>,
@@ -188,6 +190,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             output,
             values: HashMap::new(),
             definitions: HashMap::new(),
+            global_sites: 0,
+            cached_globals: Vec::new(),
             active_definition: None,
             current_file: None,
             args: Vec::new(),
@@ -208,6 +212,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             Statement::Value { name, value, .. } => {
                 let value = self.evaluate(&value)?;
                 self.values.insert(name.identifier, value);
+                self.cached_globals.clear();
             }
             Statement::Function {
                 name,
@@ -222,6 +227,12 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     .collect();
                 for clause in &clauses {
                     plan_clause(clause, &locals, &mut references);
+                }
+                for reference in references.values_mut() {
+                    if let PlannedReference::Global { slot, .. } = reference {
+                        *slot = self.global_sites;
+                        self.global_sites += 1;
+                    }
                 }
                 self.register(Definition {
                     name: name.identifier,
@@ -264,6 +275,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 
     fn register(&mut self, definition: Definition) {
+        self.cached_globals.clear();
         let options = self.definitions.entry(definition.name.clone()).or_default();
         // Primitives take precedence. Within each group the newest comes first.
         let position = if matches!(definition.implementation, Implementation::Primitive) {
@@ -371,16 +383,28 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 
     fn resolve_reference(
-        &self,
+        &mut self,
         expression: &Expression,
         environment: &Environment,
     ) -> Result<RcValue> {
         let ExpressionKind::Reference { identifier, .. } = &expression.kind else {
             unreachable!("called only on references");
         };
-        let roots = match self.planned_reference(expression) {
-            Some(PlannedReference::Local(name)) => return Ok(Rc::clone(&environment[name])),
-            Some(PlannedReference::Global(names)) => Cow::Borrowed(names.as_slice()),
+        let span = expression.annotation.span;
+        match self.planned_reference(expression) {
+            Some(PlannedReference::Local(name)) => Ok(Rc::clone(&environment[name])),
+            Some(PlannedReference::Global { names, slot }) => {
+                let slot = *slot;
+                if let Some(Some(value)) = self.cached_globals.get(slot) {
+                    return Ok(Rc::clone(value));
+                }
+                let value = self.resolve_global(identifier, span, names)?;
+                if slot >= self.cached_globals.len() {
+                    self.cached_globals.resize_with(slot + 1, || None);
+                }
+                self.cached_globals[slot] = Some(Rc::clone(&value));
+                Ok(value)
+            }
             None => {
                 if let Some(value) = environment.get(identifier) {
                     return Ok(Rc::clone(value));
@@ -389,11 +413,19 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 if let Some(value) = names.iter().skip(1).find_map(|name| environment.get(name)) {
                     return Ok(Rc::clone(value));
                 }
-                Cow::Owned(names)
+                self.resolve_global(identifier, span, &names)
             }
-        };
+        }
+    }
+
+    fn resolve_global(
+        &self,
+        identifier: &Identifier,
+        span: Span,
+        roots: &[Identifier],
+    ) -> Result<RcValue> {
         let mut options = Vec::new();
-        for name in roots.iter() {
+        for name in roots {
             if let Some(value) = self.values.get(name) {
                 if options.is_empty() {
                     return Ok(Rc::clone(value));
@@ -406,7 +438,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         }
         if options.is_empty() {
             return Err(EvalError {
-                span: expression.annotation.span,
+                span,
                 kind: EvalErrorKind::UnknownName(identifier.clone()),
             });
         }
@@ -489,7 +521,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
 #[derive(Debug)]
 enum PlannedReference {
     Local(Identifier),
-    Global(Vec<Identifier>),
+    Global { names: Vec<Identifier>, slot: usize },
 }
 
 fn plan_clause<'a>(
@@ -525,7 +557,7 @@ fn plan_expression<'a>(
             let names = reference_names(expression);
             let reference = match names.iter().find(|name| locals.contains(name)) {
                 Some(name) => PlannedReference::Local(name.clone()),
-                None => PlannedReference::Global(names),
+                None => PlannedReference::Global { names, slot: 0 },
             };
             // Function bodies live in the immutable Vec and Box allocations owned
             // by the definition. The address is only used as a lookup key.
