@@ -110,6 +110,7 @@ impl ListRegions {
                 .any(|id| matches!(self.0.get(id), Some(Plan::Filter { .. })));
         if stage_predicates {
             emit_predicate_selection(out, &predicates);
+            emit_small_integer_filter(out);
         }
         writeln!(
             out,
@@ -131,7 +132,7 @@ fn certified_list_spine(mut value: &Datum) -> Option<(Vec<&Datum>, bool)> {{
     }}
 }}
 
-fn rebuild_certified_list(heads: Vec<&Datum>, tail: Datum) -> Datum {{
+fn rebuild_certified_list<'a>(heads: impl IntoIterator<Item = &'a Datum, IntoIter: DoubleEndedIterator>, tail: Datum) -> Datum {{
     heads.into_iter().rev().fold(tail, |tail, head| Datum::C{CONS}(Rc::new([head.clone(), tail])))
 }}
 "
@@ -198,7 +199,13 @@ fn rebuild_certified_list(heads: Vec<&Datum>, tail: Datum) -> Datum {{
                     .unwrap();
                     if stage_predicates {
                         out.push_str(
-                            "    let scalar = prepared_integer_predicate(saved, syntax);\n",
+                            r"    let scalar = prepared_integer_predicate(saved, syntax);
+    if let Some(predicate) = &scalar
+        && let Some(filtered) = filter_small_integers(list, predicate)
+    {
+        return Some(filtered);
+    }
+",
                         );
                     }
                     out.push_str(
@@ -281,6 +288,46 @@ fn prepared_integer_predicate(saved: &Saved, syntax: Syntax) -> Option<impl Fn(&
 }
 ",
     );
+}
+
+// Keep the common short proper list on the stack. Only a certified
+// predicate can run here, so an input that needs the general filter can retry.
+fn emit_small_integer_filter(out: &mut String) {
+    writeln!(
+        out,
+        "
+fn filter_small_integers(list: &Datum, keep: impl Fn(&Integer) -> bool) -> Option<Datum> {{
+    let mut cursor = list;
+    let mut retained = [None; 3];
+    let mut kept_count = 0;
+    let mut changed = false;
+    for _ in 0..retained.len() {{
+        let fields = match cursor {{
+            Datum::C{NIL} => break,
+            Datum::C{CONS}(fields) => fields,
+            Datum::C{TERMINAL_CONS}(fields) => {{ changed = true; fields }}
+            _ => return None,
+        }};
+        let [head @ Datum::Integer(number), tail] = fields.as_ref() else {{ return None; }};
+        if keep(number) {{
+            retained[kept_count] = Some(head);
+            kept_count += 1;
+        }} else {{
+            changed = true;
+        }}
+        cursor = tail;
+    }}
+    if !matches!(cursor, Datum::C{NIL}) {{
+        return None;
+    }}
+    if !changed {{
+        return Some(list.clone());
+    }}
+    Some(rebuild_certified_list(retained.into_iter().flatten(), Datum::C{NIL}))
+}}
+"
+    )
+    .unwrap();
 }
 
 struct Analysis<'a> {
