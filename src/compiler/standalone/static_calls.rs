@@ -135,7 +135,7 @@ impl StaticCall {
         let arity = self.syntax.len();
         writeln!(
             output,
-            "\n#[inline]\nfn static_call_{id}(source_file: &std::path::Path, args: [Datum; {arity}], site: usize) -> Outcome {{"
+            "\n#[inline]\nfn static_call_{id}<const TAIL: bool>(source_file: &std::path::Path, args: [Datum; {arity}], site: usize) -> Outcome {{"
         )
         .unwrap();
         if let Node::Leaf(leaf) = &self.dag.nodes[self.dag.root] {
@@ -216,24 +216,26 @@ impl StaticCall {
         match leaf {
             Leaf::Direct { id, order } => {
                 let key = keys[id];
-                let arguments = argument_buffer(output, order);
+                let arguments = ordered_arguments(output, order);
+                let buffer = format!("ArgumentBuffer::collect({arguments}.into_iter())");
                 match catalog.definition(*id).kind {
                     DefinitionKind::Function => {
                         write!(
                             output,
-                            "Outcome::Tail {{ id: {key}, values: {arguments}, site }}"
+                            "if TAIL {{ Outcome::Tail {{ id: {key}, values: {buffer}, site }} }} else {{ body_{}(source_file, {arguments}, site) }}",
+                            id.unit,
                         )
                         .unwrap();
                     }
                     DefinitionKind::Primitive => {
                         write!(
                             output,
-                            "Outcome::Return(primitive_{key}(source_file, {arguments}, site))"
+                            "Outcome::Return(primitive_{key}(source_file, {buffer}, site))"
                         )
                         .unwrap();
                     }
                     DefinitionKind::Constructor => {
-                        let value = layouts.construct(layouts.tag(*id), &arguments);
+                        let value = layouts.construct(layouts.tag(*id), &buffer);
                         write!(output, "Outcome::Return({value})").unwrap();
                     }
                 }
@@ -266,14 +268,11 @@ impl StaticCall {
     }
 }
 
-fn argument_buffer(output: &mut String, order: &[usize]) -> String {
+fn ordered_arguments(output: &mut String, order: &[usize]) -> String {
     let names: Vec<_> = (0..order.len())
         .map(|index| format!("arg_{index}"))
         .collect();
     writeln!(output, "let [{}] = args;", names.join(", ")).unwrap();
     let arranged: Vec<_> = order.iter().map(|&index| names[index].as_str()).collect();
-    format!(
-        "ArgumentBuffer::collect([{}].into_iter())",
-        arranged.join(", ")
-    )
+    format!("[{}]", arranged.join(", "))
 }

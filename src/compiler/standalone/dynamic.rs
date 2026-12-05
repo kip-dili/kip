@@ -216,7 +216,12 @@ impl Compiler<'_> {
             let definition = self.catalog.definition(id);
             match definition.kind {
                 DefinitionKind::Function => {
-                    writeln!(entry, "{key} => body_{}(source_file, args, site),", id.unit).unwrap();
+                    writeln!(
+                        entry,
+                        "{key} => body_{}(source_file, args.into_array(), site),",
+                        id.unit
+                    )
+                    .unwrap();
                 }
                 DefinitionKind::Primitive => {
                     let name = definition.name;
@@ -312,7 +317,13 @@ impl Compiler<'_> {
                 local
             })
             .collect();
-        let body = self.branches(clauses, names.first().map(String::as_str), &locals, "site");
+        let body = self.branches(
+            clauses,
+            names.first().map(String::as_str),
+            &locals,
+            "site",
+            true,
+        );
         let scalar = if self.scalar_units.contains(&id.unit) {
             self.scalar_used = true;
             format!(
@@ -324,10 +335,10 @@ impl Compiler<'_> {
         };
         writeln!(
             output,
-            "fn body_{}(source_file: &std::path::Path, args: ArgumentBuffer<Datum>, site: usize) -> Outcome {{\n\
+            "fn body_{}(source_file: &std::path::Path, args: [Datum; {}], site: usize) -> Outcome {{\n\
              {scalar}\
-             let [{}] = args.into_array::<{}>();\n\
-             {body}\n}}", id.unit, names.join(", "), parameters.len(),
+             let [{}] = args;\n\
+             {body}\n}}", id.unit, parameters.len(), names.join(", "),
         ).unwrap();
         self.active = None;
     }
@@ -343,19 +354,22 @@ impl Compiler<'_> {
                 format!("Datum::list(vec![{}])", values.join(", "))
             }
             ExpressionKind::Ascribe(_, value) => self.evaluate(value, locals),
-            _ => format!("force(source_file, {})", self.tail(expression, locals)),
+            _ => format!(
+                "force(source_file, {})",
+                self.outcome(expression, locals, false)
+            ),
         }
     }
 
-    fn tail(&mut self, expression: &Expression, locals: &Locals) -> String {
+    fn outcome(&mut self, expression: &Expression, locals: &Locals, tail: bool) -> String {
         let start = expression.annotation.span.start;
         match &expression.kind {
             ExpressionKind::Literal(_) | ExpressionKind::List(_) => {
                 format!("Outcome::Return({})", self.evaluate(expression, locals))
             }
-            ExpressionKind::Ascribe(_, value) => self.tail(value, locals),
+            ExpressionKind::Ascribe(_, value) => self.outcome(value, locals, tail),
             ExpressionKind::Reference { identifier, .. } => {
-                if let Some(call) = self.static_bare(expression, locals) {
+                if let Some(call) = self.static_bare(expression, locals, tail) {
                     return call;
                 }
                 let value = self.reference(expression, locals);
@@ -371,7 +385,9 @@ impl Compiler<'_> {
                 function,
                 arguments,
             } => {
-                if let Some(call) = self.static_application(function, arguments, locals, start) {
+                if let Some(call) =
+                    self.static_application(function, arguments, locals, start, tail)
+                {
                     return call;
                 }
                 let callee = if function.reference_name().is_some() {
@@ -397,18 +413,19 @@ impl Compiler<'_> {
                     let binding = self.local();
                     let mut locals = locals.clone();
                     locals.insert(name.identifier.clone(), binding.clone());
-                    let next = self.tail(second, &locals);
+                    let next = self.outcome(second, &locals, tail);
                     format!("{{\nlet {binding} = {value};\n{next}\n}}")
                 } else {
                     let first = self.evaluate(first, locals);
-                    let second = self.tail(second, locals);
+                    let second = self.outcome(second, locals, tail);
                     format!("{{\nlet _ = {first};\n{second}\n}}")
                 }
             }
             ExpressionKind::Match { scrutinee, clauses } => {
                 let value = self.evaluate(scrutinee, locals);
                 let name = self.local();
-                let branches = self.branches(clauses, Some(&name), locals, &start.to_string());
+                let branches =
+                    self.branches(clauses, Some(&name), locals, &start.to_string(), tail);
                 format!("{{\nlet {name} = {value};\n{branches}\n}}")
             }
             ExpressionKind::Bind { .. } => format!("fail_binding({start})"),
@@ -516,6 +533,7 @@ impl Compiler<'_> {
         arguments: &[Expression],
         locals: &Locals,
         site: usize,
+        tail: bool,
     ) -> Option<String> {
         let (lookup, families) = self.global_families(callee, locals)?;
         let syntax: Vec<_> = arguments
@@ -543,7 +561,7 @@ impl Compiler<'_> {
             .join(", ");
         let Some(lookup) = lookup else {
             return Some(format!(
-                "static_call_{}(source_file, [{arguments}], {site})",
+                "static_call_{}::<{tail}>(source_file, [{arguments}], {site})",
                 plans[0].1
             ));
         };
@@ -557,7 +575,7 @@ impl Compiler<'_> {
         for (family, plan) in plans {
             writeln!(
                 code,
-                "{family} => static_call_{plan}(source_file, args, {site}),"
+                "{family} => static_call_{plan}::<{tail}>(source_file, args, {site}),"
             )
             .unwrap();
         }
@@ -565,7 +583,12 @@ impl Compiler<'_> {
         Some(code)
     }
 
-    fn static_bare(&mut self, reference: &Expression, locals: &Locals) -> Option<String> {
+    fn static_bare(
+        &mut self,
+        reference: &Expression,
+        locals: &Locals,
+        tail: bool,
+    ) -> Option<String> {
         let (lookup, families) = self.global_families(reference, locals)?;
         let name = reference.reference_name()?;
         let force = infinitive_stem(&name.name).is_none();
@@ -596,7 +619,7 @@ impl Compiler<'_> {
                     &self.catalog,
                     &self.layouts,
                 )?;
-                format!("static_call_{plan}(source_file, [], {site})")
+                format!("static_call_{plan}::<{tail}>(source_file, [], {site})")
             } else {
                 format!("Outcome::Return(new_callable({family}))")
             };
@@ -615,6 +638,7 @@ impl Compiler<'_> {
         subject: Option<&str>,
         locals: &Locals,
         site: &str,
+        tail: bool,
     ) -> String {
         let mut output = String::new();
         for clause in clauses {
@@ -636,7 +660,7 @@ impl Compiler<'_> {
             if tests.iter().any(|condition| condition == "false") {
                 continue;
             }
-            let body = self.tail(&clause.body, &locals);
+            let body = self.outcome(&clause.body, &locals, tail);
             if tests.is_empty() {
                 writeln!(output, "{{\n{captures}{body}\n}}").unwrap();
                 return output;

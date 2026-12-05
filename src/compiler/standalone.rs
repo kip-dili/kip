@@ -185,7 +185,7 @@ fn certified_scalars(
     if functions.is_empty() {
         return Ok((source, BTreeSet::new()));
     }
-    source.push_str("\nmod direct_scalar {\nuse super::{ArgumentBuffer, Datum, Integer};\n");
+    source.push_str("\nmod direct_scalar {\nuse super::{Datum, Integer};\n");
     let mut built = BTreeSet::new();
     for (unit, result) in functions {
         let Statement::Function {
@@ -212,8 +212,8 @@ fn certified_scalars(
         };
         writeln!(
             source,
-            "pub(super) fn try_{unit}(args: &ArgumentBuffer<Datum>) -> Option<Datum> {{\n\
-             let [{}] = &**args else {{ return None; }};\n\
+            "pub(super) fn try_{unit}(args: &[Datum]) -> Option<Datum> {{\n\
+             let [{}] = args else {{ return None; }};\n\
              Some({convert}({function}(\"\", {})))\n}}",
             pattern.join(", "),
             cloned.join(", "),
