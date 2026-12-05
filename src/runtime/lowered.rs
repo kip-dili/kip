@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use super::ArgumentCases;
 use crate::ast::{
-    Annotation, Case, Clause, Expression, ExpressionKind, Identifier, Literal, Parameter, Pattern,
+    Annotation, Clause, Expression, ExpressionKind, Identifier, Literal, Parameter, Pattern,
     PatternKind,
 };
 use crate::names::reference_names;
@@ -41,7 +42,7 @@ pub(super) struct ExecutableClause {
 pub(super) struct Reference {
     pub(super) identifier: Identifier,
     pub(super) binding: Binding,
-    cases: Vec<Case>,
+    cases: ArgumentCases,
 }
 
 #[derive(Debug)]
@@ -54,13 +55,10 @@ pub(super) enum Binding {
 }
 
 impl Executable {
-    pub(super) fn grammatical_cases(&self) -> Vec<Case> {
+    pub(super) fn grammatical_cases(&self) -> ArgumentCases {
         match &self.kind {
-            Kind::Reference(reference) => reference.cases.clone(),
-            _ if self.annotation.case == Case::Possessive => {
-                vec![Case::Possessive, Case::Nominative]
-            }
-            _ => vec![self.annotation.case],
+            Kind::Reference(reference) => reference.cases,
+            _ => ArgumentCases::new(self.annotation.case),
         }
     }
 }
@@ -132,7 +130,7 @@ impl Compiler<'_> {
                 Kind::Reference(Reference {
                     identifier: identifier.clone(),
                     binding,
-                    cases: expression.grammatical_cases(),
+                    cases: ArgumentCases::from_expression(expression),
                 })
             }
             ExpressionKind::Apply {

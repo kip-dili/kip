@@ -153,11 +153,10 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     supplied.push(Argument {
                         value,
                         cases: match &argument.kind {
-                            TreeKind::Reference(expression) => expression.grammatical_cases(),
-                            _ if argument.annotation.case == Case::Possessive => {
-                                vec![Case::Possessive, Case::Nominative]
+                            TreeKind::Reference(expression) => {
+                                ArgumentCases::from_expression(expression)
                             }
-                            _ => vec![argument.annotation.case],
+                            _ => ArgumentCases::new(argument.annotation.case),
                         },
                         flexible: true,
                     });

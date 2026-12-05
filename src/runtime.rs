@@ -82,8 +82,38 @@ enum Implementation {
 #[derive(Debug, Clone)]
 struct Argument {
     value: RcValue,
-    cases: Vec<Case>,
+    cases: ArgumentCases,
     flexible: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArgumentCases {
+    primary: Case,
+    available: u16,
+}
+
+impl ArgumentCases {
+    fn new(primary: Case) -> Self {
+        let mut available = 1 << primary as u8;
+        if primary == Case::Possessive {
+            available |= 1 << Case::Nominative as u8;
+        }
+        Self { primary, available }
+    }
+
+    fn from_expression(expression: &Expression) -> Self {
+        let mut cases = Self::new(expression.annotation.case);
+        if let ExpressionKind::Reference { candidates, .. } = &expression.kind {
+            for (_, case) in candidates {
+                cases.available |= 1 << *case as u8;
+            }
+        }
+        cases
+    }
+
+    fn contains(self, case: Case) -> bool {
+        self.available & (1 << case as u8) != 0
+    }
 }
 
 struct Call {
@@ -649,7 +679,8 @@ fn select_call(
                 .iter()
                 .zip(&supplied)
                 .all(|(ty, argument)| {
-                    ty.annotation.case == argument.cases[0] && value_matches(ty, &argument.value)
+                    ty.annotation.case == argument.cases.primary
+                        && value_matches(ty, &argument.value)
                 })
         {
             return Ok(Flow::TailCall(Call {
@@ -729,7 +760,7 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
         arguments
             .iter()
             .zip(available)
-            .position(|(argument, &unused)| unused && argument.cases[0] == case)
+            .position(|(argument, &unused)| unused && argument.cases.primary == case)
     };
     if types.len() == arguments.len() {
         let mut score = 0;
@@ -744,7 +775,7 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
             if !value_matches(ty, &argument.value) {
                 return false;
             }
-            score += u32::from(argument.cases[0] != case);
+            score += u32::from(argument.cases.primary != case);
             *slot = index;
             available[index] = false;
             true
@@ -770,19 +801,19 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
                     return None;
                 }
                 let case = ty.annotation.case;
-                let priority = if argument.cases[0] == case {
+                let priority = if argument.cases.primary == case {
                     0
-                } else if argument.cases.contains(&case) {
+                } else if argument.cases.contains(case) {
                     2
-                } else if argument.cases.contains(&Case::Nominative)
+                } else if argument.cases.contains(Case::Nominative)
                     || matches!(
-                        (case, argument.cases[0]),
+                        (case, argument.cases.primary),
                         (Case::Possessive, Case::Accusative) | (Case::Accusative, Case::Possessive)
                     )
                 {
                     3
                 } else if argument.flexible
-                    && !(case == Case::Instrumental && argument.cases[0] == Case::Genitive)
+                    && !(case == Case::Instrumental && argument.cases.primary == Case::Genitive)
                 {
                     4
                 } else {
