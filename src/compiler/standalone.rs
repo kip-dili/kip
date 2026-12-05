@@ -7,6 +7,7 @@ mod dynamic_lookup;
 mod dynamic_primitives;
 mod dynamic_values;
 mod invocation;
+mod membership;
 mod primitive;
 mod scalar_codegen;
 mod static_calls;

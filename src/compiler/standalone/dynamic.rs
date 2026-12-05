@@ -51,10 +51,14 @@ pub(in crate::compiler) fn rust(
             )
         })
         .unwrap_or_default();
+    let catalog = Catalog::new(&units);
+    let layouts = Layouts::collect(&units);
+    let membership = super::membership::Regions::analyze(&units, &catalog, &layouts);
     let mut compiler = Compiler {
         units: &units,
-        catalog: Catalog::new(&units),
-        layouts: Layouts::collect(&units),
+        catalog,
+        layouts,
+        membership,
         lookup: LookupTable::default(),
         static_calls: StaticCalls::default(),
         scalar_units,
@@ -84,6 +88,7 @@ struct Compiler<'a> {
     units: &'a [&'a SourceStatement],
     catalog: Catalog<'a>,
     layouts: Layouts,
+    membership: super::membership::Regions,
     lookup: LookupTable,
     static_calls: StaticCalls,
     scalar_units: BTreeSet<usize>,
@@ -248,6 +253,7 @@ impl Compiler<'_> {
         output.push_str(&scores);
         self.static_calls
             .emit(output, &keys, &self.catalog, &self.layouts);
+        self.membership.emit(output, &definitions);
         if letters {
             output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
             crate::runtime::emit::letter_ranges(output);
@@ -324,7 +330,12 @@ impl Compiler<'_> {
             "site",
             true,
         );
-        let scalar = if self.scalar_units.contains(&id.unit) {
+        let specialized = if self.membership.contains(id) {
+            format!(
+                "if evaluation_epoch() > {} && let [list, Datum::Integer(needle)] = &args && let Some(result) = membership_{}(list, needle) {{ return Outcome::Return(Datum::boolean(result)); }}\n",
+                self.last_declaration, id.unit,
+            )
+        } else if self.scalar_units.contains(&id.unit) {
             self.scalar_used = true;
             format!(
                 "if evaluation_epoch() > {} && let Some(result) = direct_scalar::try_{}(&args) {{ return Outcome::Return(result); }}\n",
@@ -336,7 +347,7 @@ impl Compiler<'_> {
         writeln!(
             output,
             "fn body_{}(source_file: &std::path::Path, args: [Datum; {}], site: usize) -> Outcome {{\n\
-             {scalar}\
+             {specialized}\
              let [{}] = args;\n\
              {body}\n}}", id.unit, parameters.len(), names.join(", "),
         ).unwrap();
