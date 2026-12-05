@@ -57,10 +57,20 @@ pub fn argument(
     })
 }
 
+#[inline]
 pub fn arguments<const N: usize>(values: [CompiledArgument; N]) -> Arguments {
-    Arguments(ArgumentBuffer::collect(
-        values.into_iter().map(|item| item.0),
-    ))
+    let mut values = values.into_iter().map(|item| item.0);
+    Arguments(match N {
+        0 => ArgumentBuffer::Empty,
+        1 => ArgumentBuffer::One([values.next().unwrap()]),
+        2 => ArgumentBuffer::Two([values.next().unwrap(), values.next().unwrap()]),
+        3 => ArgumentBuffer::Three([
+            values.next().unwrap(),
+            values.next().unwrap(),
+            values.next().unwrap(),
+        ]),
+        _ => ArgumentBuffer::Heap(values.collect()),
+    })
 }
 
 pub trait Machine {

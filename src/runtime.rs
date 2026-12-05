@@ -766,12 +766,16 @@ fn select_call(
     name: &Identifier,
     span: Span,
 ) -> Result<Flow> {
-    let supplied = if function.supplied.is_empty() {
-        arguments
-    } else {
-        let mut supplied = function.supplied.clone();
-        supplied.extend_from_slice(&arguments);
-        ArgumentBuffer::Heap(supplied)
+    let supplied = match (function.supplied.as_slice(), arguments) {
+        ([], arguments) => arguments,
+        ([captured], ArgumentBuffer::One([argument])) => {
+            ArgumentBuffer::Two([captured.clone(), argument])
+        }
+        (captured, arguments) => {
+            let mut supplied = captured.to_vec();
+            supplied.extend_from_slice(&arguments);
+            ArgumentBuffer::Heap(supplied)
+        }
     };
     let total = supplied.len();
     let mut inline_order = [0; 8];
