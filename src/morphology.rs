@@ -72,6 +72,21 @@ enum Direction {
     Down,
 }
 
+#[derive(Default)]
+pub(crate) struct TraversalScratch {
+    active: Vec<(usize, u8)>,
+}
+
+impl TraversalScratch {
+    pub(crate) fn analyze(&mut self, dictionary: &Morphology, surface: &str) -> Vec<String> {
+        dictionary.apply(surface, Direction::Up, &mut self.active)
+    }
+
+    pub(crate) fn generate(&mut self, dictionary: &Morphology, analysis: &str) -> Vec<String> {
+        dictionary.apply(analysis, Direction::Down, &mut self.active)
+    }
+}
+
 /// A flag-free transducer in the Foma 1.0 format used by TRmorph.
 #[derive(Debug)]
 pub struct Morphology {
@@ -265,12 +280,12 @@ impl Morphology {
 
     /// Find possible morphological analyses of a surface form, in dictionary order.
     pub fn analyze(&self, surface: &str) -> Vec<String> {
-        self.apply(surface, Direction::Up)
+        TraversalScratch::default().analyze(self, surface)
     }
 
     /// Realize a morphological analysis as possible surface forms, in dictionary order.
     pub fn generate(&self, analysis: &str) -> Vec<String> {
-        self.apply(analysis, Direction::Down)
+        TraversalScratch::default().generate(self, analysis)
     }
 
     fn tokenize<'a>(&self, mut input: &'a str) -> Vec<(u16, &'a str)> {
@@ -304,7 +319,12 @@ impl Morphology {
         tokens
     }
 
-    fn apply(&self, input: &str, direction: Direction) -> Vec<String> {
+    fn apply(
+        &self,
+        input: &str,
+        direction: Direction,
+        active: &mut Vec<(usize, u8)>,
+    ) -> Vec<String> {
         struct Frame<'a> {
             state: usize,
             token: usize,
@@ -318,7 +338,7 @@ impl Morphology {
         let mut output = String::with_capacity(input.len());
         // Input only advances along a path, so the latest visit to a state
         // counts all active visits to it at the current token.
-        let mut active = vec![(0, 0); self.states.len()];
+        active.resize(self.states.len(), (0, 0));
         active[0] = (0, 1);
         let mut stack = vec![Frame {
             state: 0,
@@ -377,6 +397,12 @@ impl Morphology {
             if next_token == tokens.len() && self.states[destination].accepts {
                 results.push(output.clone());
                 if results.len() == RESULT_LIMIT {
+                    // The next lookup reuses this buffer. Restore the states
+                    // that would otherwise be cleared during backtracking.
+                    active[destination] = previous_visit;
+                    for frame in stack.iter().rev() {
+                        active[frame.state] = frame.previous_visit;
+                    }
                     break;
                 }
             }

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{Case, Expression, ExpressionKind, Identifier};
-use crate::morphology::{Morphology, strip_case_tags};
+use crate::morphology::{Morphology, TraversalScratch, strip_case_tags};
 
 pub type Candidate = (Identifier, Case);
 
@@ -16,6 +16,7 @@ const BUFFERED_ACCUSATIVE_SUFFIXES: &[&str] = &["yi", "yı", "yu", "yü", "ni", 
 
 pub struct NameResolver<'a> {
     dictionary: &'a Morphology,
+    scratch: TraversalScratch,
     analyses: HashMap<Box<str>, Arc<[String]>>,
     generated: HashMap<Box<str>, Arc<[String]>>,
     possessives: HashMap<Arc<str>, Arc<str>>,
@@ -25,6 +26,7 @@ impl<'a> NameResolver<'a> {
     pub fn new(dictionary: &'a Morphology) -> Self {
         Self {
             dictionary,
+            scratch: TraversalScratch::default(),
             analyses: HashMap::new(),
             generated: HashMap::new(),
             possessives: HashMap::new(),
@@ -36,7 +38,7 @@ impl<'a> NameResolver<'a> {
             return Arc::clone(analyses);
         }
         let analyses: Arc<[String]> = demonstrative(word).map_or_else(
-            || self.dictionary.analyze(word).into(),
+            || self.scratch.analyze(self.dictionary, word).into(),
             |analysis| Arc::from([analysis.to_owned()]),
         );
         self.analyses.insert(word.into(), Arc::clone(&analyses));
@@ -47,7 +49,7 @@ impl<'a> NameResolver<'a> {
         if let Some(forms) = self.generated.get(analysis) {
             return Arc::clone(forms);
         }
-        let forms: Arc<[String]> = self.dictionary.generate(analysis).into();
+        let forms: Arc<[String]> = self.scratch.generate(self.dictionary, analysis).into();
         self.generated.insert(analysis.into(), Arc::clone(&forms));
         forms
     }
