@@ -31,12 +31,12 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         } else {
             Cow::Owned(name.to_string())
         };
-        let inputs = arguments.iter().map(Rc::as_ref).collect::<Vec<_>>();
+        let inputs = ArgumentBuffer::collect(arguments.iter().map(Rc::as_ref));
         let io_error = |error| EvalError {
             span,
             kind: EvalErrorKind::Io(error),
         };
-        let result = match (spelling.as_ref(), inputs.as_slice()) {
+        let result = match (spelling.as_ref(), &*inputs) {
             ("yaz", [Value::Literal(value)]) => {
                 let text = literal_text(value);
                 writeln!(self.output, "{text}")
@@ -385,11 +385,15 @@ fn unit() -> RcValue {
 }
 
 pub(super) fn boolean(value: bool) -> RcValue {
-    constructed(
-        if value { "doğru" } else { "yanlış" },
-        "doğruluk",
-        Vec::new(),
-    )
+    std::thread_local! {
+        static FALSE: RcValue = constructed("yanlış", "doğruluk", Vec::new());
+        static TRUE: RcValue = constructed("doğru", "doğruluk", Vec::new());
+    }
+    if value {
+        TRUE.with(Rc::clone)
+    } else {
+        FALSE.with(Rc::clone)
+    }
 }
 
 fn int(value: impl Into<BigInt>) -> RcValue {

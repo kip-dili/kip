@@ -211,17 +211,23 @@ def build(args, root, directory, env):
     standalone = directory / "detached"
     baseline = directory / "baseline"
     emit, rustc = emit_standalone(args, source, standalone, env, directory)
-    baseline_compile = timed([args.baseline or args.kipc, "-o", baseline, source], env, directory)
-    # An emitted program must read its CNF at runtime, including after the Kip source is removed.
-    require_elf(baseline)
-    executables = {"baseline": baseline, "standalone": standalone}
-    timings = {"emit_rust": emit, "rustc": rustc, "kipc_baseline": baseline_compile}
+    executables = {"standalone": standalone}
+    timings = {"emit_rust": emit, "rustc": rustc}
+    if args.baseline:
+        timings["kipc_baseline"] = timed([args.baseline, "-o", baseline, source], env, directory)
+        require_elf(baseline)
+        executables["baseline"] = baseline
     if args.previous_standalone:
         previous = directory / "previous-standalone"
         previous_emit, previous_rustc = emit_standalone(args, source, previous, env, directory, args.previous_standalone)
         executables["previous-standalone"] = previous
         timings |= {"previous_emit_rust": previous_emit, "previous_rustc": previous_rustc}
-    warm = {"emit_rust": [], "rustc": [], "kipc_baseline": []}
+    for index, (name, compiler) in enumerate(args.compare_standalone):
+        artifact = directory / f"reference-{index}"
+        emit, rustc = emit_standalone(args, source, artifact, env, directory, compiler)
+        executables[name] = artifact
+        timings |= {f"{name}_emit_rust": emit, f"{name}_rustc": rustc}
+    warm = {phase: [] for phase in timings}
 
     def build_standalone(artifact, compiler, prefix=""):
         emit, rustc = emit_standalone(args, source, artifact, env, directory, compiler)
@@ -229,16 +235,20 @@ def build(args, root, directory, env):
         warm[f"{prefix}rustc"].append(rustc)
 
     def build_baseline():
-        command = [args.baseline or args.kipc, "-o", baseline, source]
+        command = [args.baseline, "-o", baseline, source]
         warm["kipc_baseline"].append(timed(command, env, directory))
 
-    builders = [lambda: build_standalone(standalone, args.kipc), build_baseline]
+    builders = [lambda: build_standalone(standalone, args.kipc)]
+    if args.baseline:
+        builders.append(build_baseline)
     if args.previous_standalone:
-        warm |= {"previous_emit_rust": [], "previous_rustc": []}
         builders.append(lambda: build_standalone(previous, args.previous_standalone, "previous_"))
+    for name, compiler in args.compare_standalone:
+        builders.append(lambda name=name, compiler=compiler: build_standalone(executables[name], compiler, f"{name}_"))
     for repeat in range(args.warm_compiles):
         for build_program in builders if repeat % 2 == 0 else reversed(builders):
             build_program()
+    # Every executable reads its input CNF after the original Kip source is gone.
     source.unlink()
     return input_file, executables, timings, warm
 
@@ -325,8 +335,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--kipc", type=Path, help="compiler with standalone Rust emission")
-    parser.add_argument("--baseline", type=Path, help="normal kipc compiler, defaults to --kipc")
+    parser.add_argument("--baseline", type=Path, help="optional compiler for a direct executable comparison")
     parser.add_argument("--previous-standalone", type=Path, help="optional standalone compiler for a paired trial")
+    parser.add_argument("--compare-standalone", action="append", nargs=2, default=[], metavar=("NAME", "KIPC"),
+                        help="add a named standalone compiler to the comparison")
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
     parser.add_argument("--kip", type=Path, help="optional Rust Kip interpreter")
     parser.add_argument("--haskell", type=Path, help="optional Haskell Kip interpreter")
@@ -342,6 +354,11 @@ def main():
         parser.error("--runs must be positive")
     if args.warm_compiles < 0:
         parser.error("--warm-compiles must be nonnegative")
+    labels = {"standalone", "baseline", "previous", "previous-standalone", "haskell", "interpreter"}
+    for name, _ in args.compare_standalone:
+        if name in labels:
+            parser.error(f"duplicate or reserved comparison name {name!r}")
+        labels.add(name)
     if not args.kipc and not args.oracle_only:
         parser.error("--kipc is required unless --oracle-only is selected")
     root = args.root.resolve()
@@ -353,6 +370,7 @@ def main():
     for argument in ("kipc", "baseline", "previous_standalone", "kip", "haskell", "haskell_data_dir"):
         if (path := getattr(args, argument)) is not None:
             setattr(args, argument, path.resolve())
+    args.compare_standalone = [(name, Path(path).resolve()) for name, path in args.compare_standalone]
     args.rustc = path_for_tool(args.rustc)
     with tempfile.TemporaryDirectory(prefix="kipc-standalone-") as temporary:
         directory = Path(temporary)
