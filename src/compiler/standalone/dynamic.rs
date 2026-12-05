@@ -751,8 +751,8 @@ impl Compiler<'_> {
             PatternKind::Wildcard => {}
             PatternKind::Variable(name) => {
                 let local = self.local();
-                writeln!(captures, "let {local} = (*{subject}).clone();").unwrap();
-                locals.insert(name.clone(), Local::unknown(local));
+                writeln!(captures, "let {local} = {subject};").unwrap();
+                locals.insert(name.clone(), Local::unknown(format!("(*{local})")));
             }
             PatternKind::Literal(value) => {
                 let (variant, _) = dynamic_values::primitive_layout(value.primitive_type());
