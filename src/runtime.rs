@@ -23,6 +23,7 @@ pub(crate) use primitives::show_float;
 type Result<T> = std::result::Result<T, EvalError>;
 type RcValue = Rc<Value>;
 type Environment = HashMap<Identifier, RcValue>;
+type Frame = [Option<RcValue>];
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -72,6 +73,7 @@ enum Implementation {
         parameters: Vec<Parameter>,
         clauses: Vec<Clause>,
         execution: Vec<ExecutableClause>,
+        frame_size: usize,
     },
     Primitive,
     Constructor(Identifier),
@@ -223,7 +225,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 clauses,
                 ..
             } => {
-                let execution = lowered::clauses(&clauses, &parameters, &mut self.global_sites);
+                let (execution, frame_size) =
+                    lowered::clauses(&clauses, &parameters, &mut self.global_sites);
                 self.register(Definition {
                     name: name.identifier,
                     arguments: parameters.iter().map(|param| param.ty.clone()).collect(),
@@ -231,6 +234,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                         parameters,
                         clauses,
                         execution,
+                        frame_size,
                     },
                 });
             }
@@ -261,7 +265,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 
     pub fn evaluate(&mut self, expression: &Expression) -> Result<RcValue> {
-        self.evaluate_in(&lowered::expression(expression), &Environment::new())
+        let (expression, frame_size) = lowered::expression(expression);
+        self.evaluate_in(&expression, &mut vec![None; frame_size])
     }
 
     fn register(&mut self, definition: Definition) {
@@ -276,7 +281,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         options.insert(position, Rc::new(definition));
     }
 
-    fn evaluate_in(&mut self, expression: &Executable, context: &Environment) -> Result<RcValue> {
+    fn evaluate_in(&mut self, expression: &Executable, context: &mut Frame) -> Result<RcValue> {
         let flow = self.tail(expression, context)?;
         self.force(flow)
     }
@@ -288,7 +293,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         }
     }
 
-    fn tail(&mut self, expression: &Executable, environment: &Environment) -> Result<Flow> {
+    fn tail(&mut self, expression: &Executable, environment: &mut Frame) -> Result<Flow> {
         let span = expression.annotation.span;
         match &expression.kind {
             Kind::Literal(literal) => Ok(Flow::Value(literal_value(literal.clone()))),
@@ -343,33 +348,30 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     .collect::<Result<_>>()?;
                 select_call(closures, args, closures.name(), span)
             }
-            Kind::Bind(..) => Err(EvalError {
+            Kind::Bind => Err(EvalError {
                 span,
                 kind: EvalErrorKind::BindingOutsideSequence,
             }),
-            Kind::Sequence(first, second) => {
-                if let Kind::Bind(name, value) = &first.kind {
-                    let value = self.evaluate_in(value, environment)?;
-                    let mut child = environment.clone();
-                    child.insert(name.clone(), value);
-                    self.tail(second, &child)
-                } else {
-                    self.evaluate_in(first, environment)?;
-                    self.tail(second, environment)
+            Kind::Sequence {
+                first,
+                slot,
+                second,
+            } => {
+                let value = self.evaluate_in(first, environment)?;
+                if let Some(slot) = *slot {
+                    environment[slot] = Some(value);
                 }
+                self.tail(second, environment)
             }
             Kind::Match(scrutinee, clauses) => {
                 let subject = self.evaluate_in(scrutinee, environment)?;
-                let (body, bindings) = select_clause(
-                    clauses.iter().map(|clause| (&clause.pattern, &clause.body)),
-                    Some(&subject),
-                    environment,
-                )
-                .ok_or(EvalError {
-                    span,
-                    kind: EvalErrorKind::NoMatchingClause,
-                })?;
-                self.tail(body, &bindings)
+                let body = select_executable_clause(clauses, Some(&subject), environment).ok_or(
+                    EvalError {
+                        span,
+                        kind: EvalErrorKind::NoMatchingClause,
+                    },
+                )?;
+                self.tail(body, environment)
             }
         }
     }
@@ -378,10 +380,12 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         &mut self,
         reference: &Reference,
         span: Span,
-        environment: &Environment,
+        environment: &Frame,
     ) -> Result<RcValue> {
         match &reference.binding {
-            Binding::Local(name) => Ok(Rc::clone(&environment[name])),
+            Binding::Local(slot) => Ok(Rc::clone(
+                environment[*slot].as_ref().expect("bound local slot"),
+            )),
             Binding::Global { names, slot: None } => {
                 self.resolve_global(&reference.identifier, span, names)
             }
@@ -477,24 +481,22 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     }));
                 }
                 Implementation::User {
-                    parameters,
                     execution,
+                    frame_size,
                     ..
                 } => {
-                    let context = call.bindings(parameters);
-                    let (body, env) = select_clause(
-                        execution
-                            .iter()
-                            .map(|clause| (&clause.pattern, &clause.body)),
-                        call.arguments.first(),
-                        &context,
-                    )
-                    .ok_or(EvalError {
-                        span,
-                        kind: EvalErrorKind::NoMatchingClause,
-                    })?;
+                    let mut frame = vec![None; *frame_size];
+                    for (slot, argument) in call.arguments.iter().enumerate() {
+                        frame[slot] = Some(Rc::clone(argument));
+                    }
+                    let body =
+                        select_executable_clause(execution, call.arguments.first(), &mut frame)
+                            .ok_or(EvalError {
+                                span,
+                                kind: EvalErrorKind::NoMatchingClause,
+                            })?;
                     let previous = self.active_definition.replace(Rc::clone(&call.function));
-                    let next = self.tail(body, &env);
+                    let next = self.tail(body, &mut frame);
                     self.active_definition = previous;
                     match next? {
                         Flow::Value(value) => return Ok(value),
@@ -504,6 +506,28 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             }
         }
     }
+}
+
+fn select_executable_clause<'a>(
+    clauses: &'a [ExecutableClause],
+    subject: Option<&RcValue>,
+    frame: &mut Frame,
+) -> Option<&'a Executable> {
+    clauses.iter().find_map(|clause| {
+        if matches!(clause.pattern.kind, PatternKind::Wildcard) {
+            return Some(&clause.body);
+        }
+        // Each clause has its own capture slots, even when a pattern fails partway.
+        match_pattern_with(&clause.pattern, subject?, &mut |name, value| {
+            let (_, slot) = clause
+                .bindings
+                .iter()
+                .find(|(bound, _)| bound == name)
+                .expect("compiled pattern variable");
+            frame[*slot] = Some(Rc::clone(value));
+        })
+        .then_some(&clause.body)
+    })
 }
 
 fn select_clause<'a, 'env, T: 'a>(
@@ -707,10 +731,20 @@ fn value_matches(ty: &Type, value: &Value) -> bool {
 }
 
 fn match_pattern(pattern: &Pattern, value: &RcValue, environment: &mut Environment) -> bool {
+    match_pattern_with(pattern, value, &mut |name, value| {
+        environment.insert(name.clone(), Rc::clone(value));
+    })
+}
+
+fn match_pattern_with(
+    pattern: &Pattern,
+    value: &RcValue,
+    bind: &mut impl FnMut(&Identifier, &RcValue),
+) -> bool {
     match &pattern.kind {
         PatternKind::Wildcard => true,
         PatternKind::Variable(name) => {
-            environment.insert(name.clone(), Rc::clone(value));
+            bind(name, value);
             true
         }
         PatternKind::Literal(literal) => {
@@ -737,12 +771,12 @@ fn match_pattern(pattern: &Pattern, value: &RcValue, environment: &mut Environme
                 order
                     .iter()
                     .zip(fields)
-                    .all(|(&index, field)| match_pattern(&patterns[index], field, environment))
+                    .all(|(&index, field)| match_pattern_with(&patterns[index], field, bind))
             } else {
                 patterns
                     .iter()
                     .zip(fields)
-                    .all(|(pattern, field)| match_pattern(pattern, field, environment))
+                    .all(|(pattern, field)| match_pattern_with(pattern, field, bind))
             }
         }
         PatternKind::List(patterns) => {
@@ -754,7 +788,7 @@ fn match_pattern(pattern: &Pattern, value: &RcValue, environment: &mut Environme
                 let [head, tail] = fields.as_slice() else {
                     return false;
                 };
-                if name.name.as_ref() != "eki" || !match_pattern(pattern, head, environment) {
+                if name.name.as_ref() != "eki" || !match_pattern_with(pattern, head, bind) {
                     return false;
                 }
                 rest = tail;
