@@ -370,9 +370,14 @@ impl Compiler<'_> {
                 "if evaluation_epoch() > {} && let [list, Datum::Integer(needle)] = &args && let Some(result) = membership_{}(list, needle) {{ return Outcome::Return(Datum::boolean(result)); }}\n",
                 self.last_declaration, id.unit,
             )
-        } else if self.list_regions.contains(id) {
+        } else if let Some(arity) = self.list_regions.arity(id) {
+            let (parameters, arguments) = if arity == 1 {
+                ("list", "list")
+            } else {
+                ("list, other", "source_file, list, other")
+            };
             format!(
-                "if evaluation_epoch() > {} && let [list, other] = &args && let Some(result) = list_region_{}(source_file, list, other) {{ return Outcome::Return(result); }}\n",
+                "if evaluation_epoch() > {} && let [{parameters}] = &args && let Some(result) = list_region_{}({arguments}) {{ return Outcome::Return(result); }}\n",
                 self.last_declaration, id.unit,
             )
         } else if self.scalar_units.contains(&id.unit) {

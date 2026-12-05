@@ -1,4 +1,4 @@
-//! Certified iterative bodies for canonical append and filter functions.
+//! Certified iterative bodies for canonical append, filter, and reverse functions.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -22,6 +22,9 @@ const TERMINAL_CONS: usize = 7;
 
 enum Plan {
     Append,
+    Reverse {
+        append: DefinitionId,
+    },
     Filter {
         site: usize,
         syntax: ArgumentSyntax,
@@ -46,33 +49,43 @@ impl ListRegions {
         catalog: &Catalog<'_>,
         layouts: &Layouts,
     ) -> Self {
-        Self(
-            units
-                .iter()
-                .enumerate()
-                .filter_map(|(unit, source)| {
-                    let id = DefinitionId {
-                        unit,
-                        constructor: None,
-                    };
-                    let proof = Analysis {
-                        catalog,
-                        layouts,
-                        id,
-                        epoch: units.len(),
-                    };
-                    Some((id, proof.function(&source.statement)?))
-                })
-                .collect(),
-        )
+        let mut plans: BTreeMap<_, _> = units
+            .iter()
+            .enumerate()
+            .filter_map(|(unit, source)| {
+                let id = DefinitionId {
+                    unit,
+                    constructor: None,
+                };
+                let proof = Analysis {
+                    catalog,
+                    layouts,
+                    id,
+                    epoch: units.len(),
+                };
+                Some((id, proof.function(&source.statement)?))
+            })
+            .collect();
+        let appends: BTreeSet<_> = plans
+            .iter()
+            .filter_map(|(&id, plan)| matches!(plan, Plan::Append).then_some(id))
+            .collect();
+        plans.retain(|_, plan| match plan {
+            Plan::Reverse { append } => appends.contains(append),
+            _ => true,
+        });
+        Self(plans)
     }
 
-    pub(super) fn contains(&self, id: DefinitionId) -> bool {
-        self.0.contains_key(&id)
+    pub(super) fn arity(&self, id: DefinitionId) -> Option<usize> {
+        self.0.get(&id).map(|plan| match plan {
+            Plan::Reverse { .. } => 1,
+            Plan::Append | Plan::Filter { .. } => 2,
+        })
     }
 
     pub(super) fn emit(&self, out: &mut String, reachable: &BTreeSet<DefinitionId>) {
-        if !reachable.iter().any(|&id| self.contains(id)) {
+        if !reachable.iter().any(|id| self.0.contains_key(id)) {
             return;
         }
         writeln!(
@@ -106,7 +119,16 @@ fn rebuild_certified_list(heads: Vec<&Datum>, tail: Datum) -> Datum {{
                 continue;
             }
             let unit = id.unit;
-            writeln!(out, "fn list_region_{unit}(source_file: &std::path::Path, list: &Datum, other: &Datum) -> Option<Datum> {{").unwrap();
+            let parameters = if matches!(plan, Plan::Reverse { .. }) {
+                "list: &Datum"
+            } else {
+                "source_file: &std::path::Path, list: &Datum, other: &Datum"
+            };
+            writeln!(
+                out,
+                "fn list_region_{unit}({parameters}) -> Option<Datum> {{"
+            )
+            .unwrap();
             match plan {
                 Plan::Append => {
                     writeln!(out, "
@@ -114,6 +136,12 @@ fn rebuild_certified_list(heads: Vec<&Datum>, tail: Datum) -> Datum {{
     let (heads, rebuilt) = certified_list_spine(list)?;
     if rebuilt && matches!(other, Datum::C{NIL}) {{ return Some(list.clone()); }}
     Some(rebuild_certified_list(heads, other.clone()))
+").unwrap();
+                }
+                Plan::Reverse { .. } => {
+                    writeln!(out, "
+    let (heads, _) = certified_list_spine(list)?;
+    Some(heads.into_iter().fold(Datum::C{NIL}, |tail, head| Datum::C{CONS}(Rc::new([head.clone(), tail]))))
 ").unwrap();
                 }
                 Plan::Filter {
@@ -186,16 +214,18 @@ impl Analysis<'_> {
         else {
             return None;
         };
-        let [list, other] = parameters.as_slice() else {
+        let [list, rest @ ..] = parameters.as_slice() else {
             return None;
         };
-        if !generic_list(&list.ty) || list.name.identifier == other.name.identifier {
+        if !generic_list(&list.ty) || rest.len() > 1 {
             return None;
         }
-        let locals = Locals::from([
-            (&list.name.identifier, Role::List),
-            (&other.name.identifier, Role::Other),
-        ]);
+        let mut locals = Locals::from([(&list.name.identifier, Role::List)]);
+        if let [other] = rest
+            && locals.insert(&other.name.identifier, Role::Other).is_some()
+        {
+            return None;
+        }
         let [outer] = clauses.as_slice() else {
             return None;
         };
@@ -232,17 +262,51 @@ impl Analysis<'_> {
         bind(first, Role::Head, &mut frame)?;
         bind(second, Role::Tail, &mut frame)?;
 
-        if generic_list(&other.ty) {
-            if local(&empty.body, &locals) != Some(Role::Other) {
-                return None;
+        match rest {
+            [] => self.reverse(empty, cons, &locals, &frame),
+            [other] if generic_list(&other.ty) => {
+                if local(&empty.body, &locals) != Some(Role::Other) {
+                    return None;
+                }
+                self.cons(&cons.body, &frame, Shape::List)?;
+                Some(Plan::Append)
             }
-            self.cons(&cons.body, &frame, Shape::List)?;
-            Some(Plan::Append)
-        } else if matches!(other.ty.kind, TypeKind::Function(..)) {
-            self.filter(empty, cons, &locals, &frame)
-        } else {
-            None
+            [other] if matches!(other.ty.kind, TypeKind::Function(..)) => {
+                self.filter(empty, cons, &locals, &frame)
+            }
+            _ => None,
         }
+    }
+
+    fn reverse(
+        &self,
+        empty: &Clause,
+        cons: &Clause,
+        parameters: &Locals<'_>,
+        locals: &Locals<'_>,
+    ) -> Option<Plan> {
+        self.nil(&empty.body, parameters)?;
+        let (callee, arguments) = application(&cons.body)?;
+        let [first, second] = arguments else {
+            return None;
+        };
+        let (singleton, order) = if self.reverse_tail(first, locals).is_some() {
+            (second, [0, 1])
+        } else {
+            self.reverse_tail(second, locals)?;
+            (first, [1, 0])
+        };
+        self.nil(self.cons_tail(singleton, locals)?, locals)?;
+        let append = self.resolve(callee, arguments, locals, &[Shape::List; 2], &order)?;
+        Some(Plan::Reverse { append })
+    }
+
+    fn reverse_tail(&self, expression: &Expression, locals: &Locals<'_>) -> Option<()> {
+        let (callee, arguments) = application(expression)?;
+        let [tail] = arguments else { return None };
+        (local(tail, locals) == Some(Role::Tail)
+            && self.resolve(callee, arguments, locals, &[Shape::List], &[0])? == self.id)
+            .then_some(())
     }
 
     fn filter(
@@ -312,22 +376,29 @@ impl Analysis<'_> {
         locals: &Locals<'_>,
         other: Shape,
     ) -> Option<&'a Expression> {
+        self.recur(self.cons_tail(expression, locals)?, locals, other)
+    }
+
+    fn cons_tail<'a>(
+        &self,
+        expression: &'a Expression,
+        locals: &Locals<'_>,
+    ) -> Option<&'a Expression> {
         let (constructor, arguments) = application(expression)?;
         let [first, second] = arguments else {
             return None;
         };
-        let (recur, shapes, desired) = if local(first, locals) == Some(Role::Head) {
+        let (tail, shapes, desired) = if local(first, locals) == Some(Role::Head) {
             (second, [Shape::Ordinary, Shape::List], [0, 1])
         } else if local(second, locals) == Some(Role::Head) {
             (first, [Shape::List, Shape::Ordinary], [1, 0])
         } else {
             return None;
         };
-        let other_value = self.recur(recur, locals, other)?;
-        let target = self.resolve(constructor, arguments, locals, &shapes, desired)?;
+        let target = self.resolve(constructor, arguments, locals, &shapes, &desired)?;
         (self.catalog.definition(target).kind == DefinitionKind::Constructor
             && self.layouts.tag(target) == CONS)
-            .then_some(other_value)
+            .then_some(tail)
     }
 
     fn recur<'a>(
@@ -346,7 +417,7 @@ impl Analysis<'_> {
             [Role::Other, Role::Tail] => (first, [other, Shape::List], [1, 0]),
             _ => return None,
         };
-        (self.resolve(function, arguments, locals, &shapes, desired)? == self.id).then_some(value)
+        (self.resolve(function, arguments, locals, &shapes, &desired)? == self.id).then_some(value)
     }
 
     fn resolve(
@@ -354,8 +425,8 @@ impl Analysis<'_> {
         callee: &Expression,
         args: &[Expression],
         locals: &Locals<'_>,
-        shapes: &[Shape; 2],
-        desired: [usize; 2],
+        shapes: &[Shape],
+        desired: &[usize],
     ) -> Option<DefinitionId> {
         if !matches!(callee.kind, ExpressionKind::Reference { .. })
             || local(callee, locals).is_some()
