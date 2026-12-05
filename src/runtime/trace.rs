@@ -209,6 +209,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         let Implementation::User {
             parameters,
             clauses,
+            ..
         } = &call.function.implementation
         else {
             return self

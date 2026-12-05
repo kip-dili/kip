@@ -68,6 +68,7 @@ enum Implementation {
     User {
         parameters: Vec<Parameter>,
         clauses: Vec<Clause>,
+        references: HashMap<*const Expression, PlannedReference>,
     },
     Primitive,
     Constructor(Identifier),
@@ -214,12 +215,21 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 clauses,
                 ..
             } => {
+                let mut references = HashMap::new();
+                let locals = parameters
+                    .iter()
+                    .map(|parameter| &parameter.name.identifier)
+                    .collect();
+                for clause in &clauses {
+                    plan_clause(clause, &locals, &mut references);
+                }
                 self.register(Definition {
                     name: name.identifier,
                     arguments: parameters.iter().map(|param| param.ty.clone()).collect(),
                     implementation: Implementation::User {
                         parameters,
                         clauses,
+                        references,
                     },
                 });
             }
@@ -323,13 +333,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             cases: argument.grammatical_cases(),
                             flexible: match &argument.kind {
                                 ExpressionKind::Apply { .. } => true,
-                                ExpressionKind::Reference { identifier, .. } => {
-                                    !environment.is_empty()
-                                        && (environment.contains_key(identifier)
-                                            || reference_names(argument)
-                                                .iter()
-                                                .skip(1)
-                                                .any(|name| environment.contains_key(name)))
+                                ExpressionKind::Reference { .. } => {
+                                    self.is_local_reference(argument, environment)
                                 }
                                 _ => false,
                             },
@@ -373,17 +378,22 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         let ExpressionKind::Reference { identifier, .. } = &expression.kind else {
             unreachable!("called only on references");
         };
-        if let Some(value) = environment.get(identifier) {
-            return Ok(Rc::clone(value));
-        }
-        let roots = reference_names(expression);
-        for name in roots.iter().skip(1) {
-            if let Some(value) = environment.get(name) {
-                return Ok(Rc::clone(value));
+        let roots = match self.planned_reference(expression) {
+            Some(PlannedReference::Local(name)) => return Ok(Rc::clone(&environment[name])),
+            Some(PlannedReference::Global(names)) => Cow::Borrowed(names.as_slice()),
+            None => {
+                if let Some(value) = environment.get(identifier) {
+                    return Ok(Rc::clone(value));
+                }
+                let names = reference_names(expression);
+                if let Some(value) = names.iter().skip(1).find_map(|name| environment.get(name)) {
+                    return Ok(Rc::clone(value));
+                }
+                Cow::Owned(names)
             }
-        }
+        };
         let mut options = Vec::new();
-        for name in &roots {
+        for name in roots.iter() {
             if let Some(value) = self.values.get(name) {
                 if options.is_empty() {
                     return Ok(Rc::clone(value));
@@ -411,6 +421,27 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         })))
     }
 
+    fn planned_reference(&self, expression: &Expression) -> Option<&PlannedReference> {
+        let Implementation::User { references, .. } =
+            &self.active_definition.as_ref()?.implementation
+        else {
+            return None;
+        };
+        references.get(&std::ptr::from_ref(expression))
+    }
+
+    fn is_local_reference(&self, expression: &Expression, environment: &Environment) -> bool {
+        match self.planned_reference(expression) {
+            Some(reference) => matches!(reference, PlannedReference::Local(_)),
+            None => {
+                !environment.is_empty()
+                    && reference_names(expression)
+                        .iter()
+                        .any(|name| environment.contains_key(name))
+            }
+        }
+    }
+
     fn invoke(&mut self, mut call: Call) -> Result<RcValue> {
         loop {
             let span = call.span;
@@ -434,6 +465,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 Implementation::User {
                     parameters,
                     clauses,
+                    ..
                 } => {
                     let context = call.bindings(parameters);
                     let (body, env) = select_clause(clauses, call.arguments.first(), &context)
@@ -451,6 +483,88 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug)]
+enum PlannedReference {
+    Local(Identifier),
+    Global(Vec<Identifier>),
+}
+
+fn plan_clause<'a>(
+    clause: &'a Clause,
+    locals: &HashSet<&'a Identifier>,
+    references: &mut HashMap<*const Expression, PlannedReference>,
+) {
+    fn bind<'a>(pattern: &'a Pattern, locals: &mut HashSet<&'a Identifier>) {
+        match &pattern.kind {
+            PatternKind::Variable(name) => {
+                locals.insert(name);
+            }
+            PatternKind::Constructor(_, patterns) | PatternKind::List(patterns) => {
+                for pattern in patterns {
+                    bind(pattern, locals);
+                }
+            }
+            PatternKind::Literal(_) | PatternKind::Wildcard => {}
+        }
+    }
+    let mut locals = locals.clone();
+    bind(&clause.pattern, &mut locals);
+    plan_expression(&clause.body, &locals, references);
+}
+
+fn plan_expression<'a>(
+    expression: &'a Expression,
+    locals: &HashSet<&'a Identifier>,
+    references: &mut HashMap<*const Expression, PlannedReference>,
+) {
+    match &expression.kind {
+        ExpressionKind::Reference { .. } => {
+            let names = reference_names(expression);
+            let reference = match names.iter().find(|name| locals.contains(name)) {
+                Some(name) => PlannedReference::Local(name.clone()),
+                None => PlannedReference::Global(names),
+            };
+            // Function bodies live in the immutable Vec and Box allocations owned
+            // by the definition. The address is only used as a lookup key.
+            references.insert(std::ptr::from_ref(expression), reference);
+        }
+        ExpressionKind::Apply {
+            function,
+            arguments,
+        } => {
+            plan_expression(function, locals, references);
+            for argument in arguments {
+                plan_expression(argument, locals, references);
+            }
+        }
+        ExpressionKind::List(items) => {
+            for item in items {
+                plan_expression(item, locals, references);
+            }
+        }
+        ExpressionKind::Bind { value, .. } | ExpressionKind::Ascribe(_, value) => {
+            plan_expression(value, locals, references);
+        }
+        ExpressionKind::Sequence(first, second) => {
+            plan_expression(first, locals, references);
+            if let ExpressionKind::Bind { name, .. } = &first.kind {
+                let mut locals = locals.clone();
+                locals.insert(&name.identifier);
+                plan_expression(second, &locals, references);
+            } else {
+                plan_expression(second, locals, references);
+            }
+        }
+        ExpressionKind::Match { scrutinee, clauses } => {
+            plan_expression(scrutinee, locals, references);
+            for clause in clauses {
+                plan_clause(clause, locals, references);
+            }
+        }
+        ExpressionKind::Literal(_) => {}
     }
 }
 
