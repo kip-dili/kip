@@ -2,13 +2,14 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
-use std::ops::{Add, Neg, Sub};
+use std::ops::{Add, Mul, Neg, Sub};
+use std::str::FromStr;
 
 const BASE: u64 = 1_000_000_000;
 const DECIMAL_DIGITS: u32 = 9;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Integer(Repr);
+pub struct Integer(Repr);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Repr {
@@ -18,6 +19,8 @@ enum Repr {
 }
 
 impl Integer {
+    pub(super) const ZERO: Self = Self(Repr::Small(0));
+
     pub(super) fn parse(text: &str) -> Option<Self> {
         if let Ok(value) = text.parse::<i64>() {
             return Some(value.into());
@@ -56,14 +59,148 @@ impl Integer {
         Some(Self::from_parts(negative, digits))
     }
 
-    fn from_parts(negative: bool, mut digits: Vec<u32>) -> Self {
-        while digits.last() == Some(&0) {
-            digits.pop();
+    pub(super) fn is_zero(&self) -> bool {
+        matches!(self.0, Repr::Small(0))
+    }
+
+    pub(super) fn is_negative(&self) -> bool {
+        match self.0 {
+            Repr::Small(value) => value < 0,
+            Repr::Large { negative, .. } => negative,
         }
-        let magnitude = digits.iter().rev().try_fold(0u64, |value, &digit| {
-            value.checked_mul(BASE)?.checked_add(u64::from(digit))
-        });
-        if let Some(value) = magnitude {
+    }
+
+    pub(super) fn to_usize(&self) -> Option<usize> {
+        usize::try_from(self.to_u64()?).ok()
+    }
+
+    pub(super) fn to_u32(&self) -> Option<u32> {
+        u32::try_from(self.to_u64()?).ok()
+    }
+
+    fn to_u64(&self) -> Option<u64> {
+        match &self.0 {
+            Repr::Small(value) => u64::try_from(*value).ok(),
+            Repr::Large {
+                negative: false,
+                digits,
+            } => digits_to_u64(digits),
+            Repr::Large { negative: true, .. } => None,
+        }
+    }
+
+    pub(super) fn to_f64(&self) -> Option<f64> {
+        let (negative, digits) = match &self.0 {
+            Repr::Small(value) => return Some(*value as f64),
+            Repr::Large { negative, digits } => (*negative, digits),
+        };
+        let words = digits_to_words(digits);
+        let exponent = word_bits(&words).saturating_sub(64);
+        let magnitude = if exponent > f64::MAX_EXP as u64 {
+            f64::INFINITY
+        } else {
+            let start = exponent as usize / 32;
+            let offset = (exponent % 32) as u32;
+            let top = words[start..]
+                .iter()
+                .rev()
+                .fold(0u128, |value, &word| (value << 32) | u128::from(word));
+            let mut mantissa = (top >> offset) as u64;
+            // Retain a sticky bit so the conversion rounds correctly at ties.
+            if words[..start].iter().any(|&word| word != 0)
+                || words[start] & ((1 << offset) - 1) != 0
+            {
+                mantissa |= 1;
+            }
+            mantissa as f64 * 2.0f64.powi(exponent as i32)
+        };
+        Some(if negative { -magnitude } else { magnitude })
+    }
+
+    pub(super) fn from_f64(value: f64) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        // i64::MAX rounds to 2^63 when cast to f64.
+        if value >= i64::MIN as f64 && value < i64::MAX as f64 {
+            return Some(Self::from(value as i64));
+        }
+
+        let bits = value.to_bits();
+        let shift = (((bits >> 52) & 0x7ff) - 1023 - 52) as usize;
+        let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+        let mut words = vec![0; shift / 32];
+        let mut leading = u128::from(significand) << (shift % 32);
+        while leading != 0 {
+            words.push(leading as u32);
+            leading >>= 32;
+        }
+        Some(Self::from_parts(
+            value.is_sign_negative(),
+            words_to_digits(&words),
+        ))
+    }
+
+    pub(super) fn bits(&self) -> u64 {
+        match &self.0 {
+            Repr::Small(value) => u64::from(64 - value.unsigned_abs().leading_zeros()),
+            Repr::Large { digits, .. } => word_bits(&digits_to_words(digits)),
+        }
+    }
+
+    pub(super) fn from_unsigned_bytes_le(bytes: &[u8]) -> Self {
+        if bytes.len() <= 8 {
+            let mut value = [0; 8];
+            value[..bytes.len()].copy_from_slice(bytes);
+            return Self::from(u64::from_le_bytes(value));
+        }
+        let words: Vec<_> = bytes
+            .chunks(4)
+            .map(|chunk| {
+                let mut word = [0; 4];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u32::from_le_bytes(word)
+            })
+            .collect();
+        Self::from_parts(false, words_to_digits(&words))
+    }
+
+    pub(super) fn div_floor(&self, divisor: &Self) -> Self {
+        self.div_rem_floor(divisor).0
+    }
+
+    pub(super) fn mod_floor(&self, divisor: &Self) -> Self {
+        self.div_rem_floor(divisor).1
+    }
+
+    fn div_rem_floor(&self, divisor: &Self) -> (Self, Self) {
+        assert!(!divisor.is_zero(), "division by zero");
+        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &divisor.0) {
+            if let Some(quotient) = left.checked_div(*right) {
+                let remainder = left % right;
+                if remainder != 0 && (*left < 0) != (*right < 0) {
+                    return ((quotient - 1).into(), (remainder + right).into());
+                }
+                return (quotient.into(), remainder.into());
+            }
+        }
+        let (left_negative, left) = self.signed_digits();
+        let (right_negative, right) = divisor.signed_digits();
+        let (mut quotient, mut remainder) = divide_digits(&left, &right);
+        let quotient_negative = left_negative != right_negative;
+        if quotient_negative && !remainder.is_empty() {
+            quotient = add_digits(&quotient, &[1]);
+            remainder = subtract_digits(&right, &remainder);
+        }
+        (
+            Self::from_parts(quotient_negative, quotient),
+            Self::from_parts(right_negative, remainder),
+        )
+    }
+
+    fn from_parts(negative: bool, mut digits: Vec<u32>) -> Self {
+        trim_digits(&mut digits);
+        if let Some(value) = digits_to_u64(&digits) {
             if let Ok(small) = i64::try_from(value) {
                 return (if negative { -small } else { small }).into();
             }
@@ -110,9 +247,61 @@ impl Integer {
         match compare_digits(&left, &right) {
             Ordering::Greater => Self::from_parts(left_negative, subtract_digits(&left, &right)),
             Ordering::Less => Self::from_parts(right_negative, subtract_digits(&right, &left)),
-            Ordering::Equal => 0.into(),
+            Ordering::Equal => Self::ZERO,
         }
     }
+}
+
+fn trim_digits(digits: &mut Vec<u32>) {
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+}
+
+fn digits_to_u64(digits: &[u32]) -> Option<u64> {
+    digits.iter().rev().try_fold(0u64, |value, &digit| {
+        value.checked_mul(BASE)?.checked_add(u64::from(digit))
+    })
+}
+
+// Convert between decimal limbs and binary words, both least significant first.
+fn digits_to_words(digits: &[u32]) -> Vec<u32> {
+    let mut words = Vec::new();
+    for &digit in digits.iter().rev() {
+        let mut carry = u64::from(digit);
+        for word in &mut words {
+            let value = u64::from(*word) * BASE + carry;
+            *word = value as u32;
+            carry = value >> 32;
+        }
+        if carry != 0 {
+            words.push(carry as u32);
+        }
+    }
+    words
+}
+
+fn words_to_digits(words: &[u32]) -> Vec<u32> {
+    let mut digits = Vec::new();
+    for &word in words.iter().rev() {
+        let mut carry = u64::from(word);
+        for digit in &mut digits {
+            let value = (u64::from(*digit) << 32) + carry;
+            *digit = (value % BASE) as u32;
+            carry = value / BASE;
+        }
+        while carry != 0 {
+            digits.push((carry % BASE) as u32);
+            carry /= BASE;
+        }
+    }
+    digits
+}
+
+fn word_bits(words: &[u32]) -> u64 {
+    words.last().map_or(0, |last| {
+        (words.len() - 1) as u64 * 32 + u64::from(32 - last.leading_zeros())
+    })
 }
 
 fn compare_digits(left: &[u32], right: &[u32]) -> Ordering {
@@ -147,12 +336,129 @@ fn subtract_digits(larger: &[u32], smaller: &[u32]) -> Vec<u32> {
         borrow = i64::from(difference < 0);
         result.push((difference + borrow * BASE as i64) as u32);
     }
+    trim_digits(&mut result);
     result
+}
+
+fn multiply_digits(left: &[u32], right: &[u32]) -> Vec<u32> {
+    let mut result = vec![0; left.len() + right.len()];
+    for (i, &a) in left.iter().enumerate() {
+        let mut carry = 0;
+        for (j, &b) in right.iter().enumerate() {
+            let value = u64::from(a) * u64::from(b) + u64::from(result[i + j]) + carry;
+            result[i + j] = (value % BASE) as u32;
+            carry = value / BASE;
+        }
+        result[i + right.len()] = carry as u32;
+    }
+    trim_digits(&mut result);
+    result
+}
+
+fn divide_digits(dividend: &[u32], divisor: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    if compare_digits(dividend, divisor).is_lt() {
+        return (Vec::new(), dividend.to_vec());
+    }
+    if let [divisor] = divisor {
+        let divisor = u64::from(*divisor);
+        let mut quotient = vec![0; dividend.len()];
+        let mut remainder = 0;
+        for (digit, &next) in quotient.iter_mut().zip(dividend).rev() {
+            let value = remainder * BASE + u64::from(next);
+            *digit = (value / divisor) as u32;
+            remainder = value % divisor;
+        }
+        trim_digits(&mut quotient);
+        return (
+            quotient,
+            (remainder != 0)
+                .then_some(remainder as u32)
+                .into_iter()
+                .collect(),
+        );
+    }
+
+    let mut quotient = vec![0; dividend.len()];
+    let mut remainder = Vec::with_capacity(divisor.len() + 1);
+    for (digit, &next) in quotient.iter_mut().zip(dividend).rev() {
+        if !remainder.is_empty() || next != 0 {
+            remainder.insert(0, next);
+        }
+        if compare_digits(&remainder, divisor).is_lt() {
+            continue;
+        }
+        // Each step appends one base limb, so one limb can hold the quotient.
+        let (mut low, mut high) = (1, BASE as u32);
+        let mut product = divisor.to_vec();
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            let candidate = multiply_digits(divisor, &[middle]);
+            if compare_digits(&candidate, &remainder).is_gt() {
+                high = middle;
+            } else {
+                low = middle;
+                product = candidate;
+            }
+        }
+        *digit = low;
+        remainder = subtract_digits(&remainder, &product);
+    }
+    trim_digits(&mut quotient);
+    (quotient, remainder)
+}
+
+impl Default for Integer {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl FromStr for Integer {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text).ok_or(())
+    }
 }
 
 impl From<i64> for Integer {
     fn from(value: i64) -> Self {
         Self(Repr::Small(value))
+    }
+}
+
+impl From<u8> for Integer {
+    fn from(value: u8) -> Self {
+        Self::from(i64::from(value))
+    }
+}
+
+impl From<u32> for Integer {
+    fn from(value: u32) -> Self {
+        Self::from(i64::from(value))
+    }
+}
+
+impl From<u64> for Integer {
+    fn from(mut value: u64) -> Self {
+        if let Ok(small) = i64::try_from(value) {
+            return Self::from(small);
+        }
+        let mut digits = Vec::with_capacity(3);
+        while value != 0 {
+            digits.push((value % BASE) as u32);
+            value /= BASE;
+        }
+        Self(Repr::Large {
+            negative: false,
+            digits,
+        })
+    }
+}
+
+impl From<usize> for Integer {
+    fn from(value: usize) -> Self {
+        Self::from(value as u64)
     }
 }
 
@@ -232,6 +538,24 @@ impl Sub for &Integer {
 
     fn sub(self, other: Self) -> Integer {
         self.combine(other, true)
+    }
+}
+
+impl Mul for &Integer {
+    type Output = Integer;
+
+    fn mul(self, other: Self) -> Integer {
+        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &other.0) {
+            if let Some(value) = left.checked_mul(*right) {
+                return value.into();
+            }
+        }
+        let (left_negative, left) = self.signed_digits();
+        let (right_negative, right) = other.signed_digits();
+        Integer::from_parts(
+            left_negative != right_negative,
+            multiply_digits(&left, &right),
+        )
     }
 }
 

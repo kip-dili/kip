@@ -8,6 +8,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=KIP_INTERNAL_RUNTIME_SDK");
     println!("cargo:rustc-check-cfg=cfg(kipc_sdk_only)");
+    println!("cargo:rustc-check-cfg=cfg(kip_frontend)");
+    println!("cargo:rustc-cfg=kip_frontend");
 
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")

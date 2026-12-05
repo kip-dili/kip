@@ -15,7 +15,8 @@ use crate::names::NameResolver;
 use crate::parser::{ParseContext, ParseError, Parser};
 use crate::render::Renderer;
 use crate::runtime::{EvalError, Runtime, Value};
-use crate::source::Span;
+pub use crate::source::Language;
+use crate::source::{Span, display_location};
 use crate::typecheck::{Checked, Checker, TypeError, TypeErrorKind};
 
 const LIBRARY: &[(&str, &str)] = &[
@@ -44,22 +45,6 @@ const LIBRARY: &[(&str, &str)] = &[
     ("temel/etki.kip", include_str!("../lib/temel/etki.kip")),
 ];
 pub(crate) const BUILTIN_ROOT: &str = "<kip>";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Language {
-    #[default]
-    Turkish,
-    English,
-}
-
-impl Language {
-    pub fn text(self, turkish: &'static str, english: &'static str) -> &'static str {
-        match self {
-            Self::Turkish => turkish,
-            Self::English => english,
-        }
-    }
-}
 
 #[derive(Debug)]
 pub struct Error {
@@ -117,20 +102,7 @@ impl Error {
     }
 
     fn display_location(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.path.display())?;
-        if let (Some(source), Some(span)) = (&self.source, self.span()) {
-            let prefix = &source[..source.floor_char_boundary(span.start.min(source.len()))];
-            let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
-            let column = prefix
-                .rsplit('\n')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .count()
-                + 1;
-            write!(f, ":{line}:{column}")?;
-        }
-        f.write_str(": ")
+        display_location(f, &self.path, self.source.as_deref().zip(self.span()))
     }
 }
 

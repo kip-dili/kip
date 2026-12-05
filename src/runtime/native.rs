@@ -1,9 +1,19 @@
 //! Runtime interface for ahead-of-time generated Kip programs.
-#[cfg(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only)))]
+#[cfg(all(
+    kip_frontend,
+    target_arch = "x86_64",
+    target_os = "linux",
+    not(kipc_sdk_only)
+))]
 mod emit;
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only)))]
-pub(crate) use emit::{linked_rust, prelude_rust, rust};
+#[cfg(all(
+    kip_frontend,
+    target_arch = "x86_64",
+    target_os = "linux",
+    not(kipc_sdk_only)
+))]
+pub(crate) use emit::{linked_rust, prelude_rust, rust, standalone_rust};
 
 use std::ffi::OsString;
 use std::io::{StdinLock, StdoutLock};
@@ -11,12 +21,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use crate::engine::{Error, ErrorKind, Language};
+use crate::source::{Language, display_location};
 
 use super::*;
 
 // The compiler checks for this exported marker in candidate runtime archives.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
 pub static SDK_MARKER: &str = concat!("kipc-sdk:", env!("KIPC_SDK_ID"), ":");
 
 pub type ValueRef = Rc<Value>;
@@ -237,11 +247,34 @@ pub struct Program {
     text: &'static str,
 }
 
+pub struct ProgramError {
+    path: PathBuf,
+    text: &'static str,
+    error: EvalError,
+}
+
+impl ProgramError {
+    fn localized(&self, language: Language) -> impl fmt::Display + '_ {
+        struct Localized<'a>(&'a ProgramError, Language);
+        impl fmt::Display for Localized<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let error = self.0;
+                if self.1 == Language::English {
+                    return f.write_str(&error.error.english());
+                }
+                display_location(f, &error.path, Some((error.text, error.error.span)))?;
+                error.error.fmt(f)
+            }
+        }
+        Localized(self, language)
+    }
+}
+
 impl Program {
     pub fn run(
         entry: &'static [u8],
         language: Language,
-        initialize: fn(&mut Self) -> std::result::Result<(), Error>,
+        initialize: fn(&mut Self) -> std::result::Result<(), ProgramError>,
     ) -> ExitCode {
         let mut runtime = Runtime::new(std::io::stdin().lock(), std::io::stdout().lock());
         runtime.args = std::iter::once(path(entry).to_string_lossy().into_owned())
@@ -296,17 +329,21 @@ impl Program {
         });
     }
 
-    pub fn evaluate(&mut self, body: Function) -> std::result::Result<ValueRef, Error> {
+    pub fn evaluate(&mut self, body: Function) -> std::result::Result<ValueRef, ProgramError> {
         body(&mut self.runtime, &[], Span::default())
             .and_then(|next| self.runtime.force(next.0))
-            .map_err(|error| Error {
+            .map_err(|error| ProgramError {
                 path: self.path.clone(),
-                source: Some(self.text.into()),
-                kind: ErrorKind::Evaluate(Box::new(error)),
+                text: self.text,
+                error,
             })
     }
 
-    pub fn value(&mut self, name: Identifier, body: Function) -> std::result::Result<(), Error> {
+    pub fn value(
+        &mut self,
+        name: Identifier,
+        body: Function,
+    ) -> std::result::Result<(), ProgramError> {
         let value = self.evaluate(body)?;
         self.runtime.set_value(name, value);
         Ok(())

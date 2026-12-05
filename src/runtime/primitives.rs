@@ -2,11 +2,19 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
-use num_bigint::{BigInt, BigUint};
+#[cfg(kip_frontend)]
+use num_bigint::{BigInt, Sign};
+#[cfg(kip_frontend)]
 use num_integer::Integer;
+#[cfg(kip_frontend)]
 use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 
+#[cfg(not(kip_frontend))]
+use crate::integer::Integer as BigInt;
+#[cfg(kip_frontend)]
 use crate::lexer::is_letter;
+#[cfg(not(kip_frontend))]
+use crate::unicode::is_letter;
 
 use super::*;
 
@@ -302,33 +310,48 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
 
     fn random(&mut self, a: &BigInt, b: &BigInt, span: Span) -> Result<BigInt> {
         let base = a.min(b);
-        let width = (a.max(b) - base + BigInt::from(1u8))
-            .to_biguint()
-            .expect("positive range");
+        let one = BigInt::from(1u8);
+        let width = &(a.max(b) - base) + &one;
         if let Some(state) = &mut self.rng_state {
             *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            return Ok(base + BigInt::from(BigUint::from(*state) % &width));
+            return Ok(base + &BigInt::from(*state).mod_floor(&width));
         }
-        if width == BigUint::from(1u8) {
+        if width == one {
             return Ok(base.clone());
         }
-        let bits = (&width - 1u8).bits();
+        let bits = (&width - &one).bits();
         let mut bytes = vec![0; bits.div_ceil(8) as usize];
         let unused = (8 - bits % 8) % 8;
         loop {
-            getrandom::fill(&mut bytes).map_err(|error| EvalError {
+            fill_random(&mut bytes).map_err(|error| EvalError {
                 span,
-                kind: EvalErrorKind::Random(error.to_string()),
+                kind: EvalErrorKind::Random(error),
             })?;
             if let Some(last) = bytes.last_mut() {
                 *last &= u8::MAX >> unused;
             }
-            let candidate = BigUint::from_bytes_le(&bytes);
+            #[cfg(kip_frontend)]
+            let candidate = BigInt::from_bytes_le(Sign::Plus, &bytes);
+            #[cfg(not(kip_frontend))]
+            let candidate = BigInt::from_unsigned_bytes_le(&bytes);
             if candidate < width {
-                return Ok(base + BigInt::from(candidate));
+                return Ok(base + &candidate);
             }
         }
     }
+}
+
+#[cfg(kip_frontend)]
+fn fill_random(bytes: &mut [u8]) -> std::result::Result<(), String> {
+    getrandom::fill(bytes).map_err(|error| error.to_string())
+}
+
+#[cfg(not(kip_frontend))]
+fn fill_random(bytes: &mut [u8]) -> std::result::Result<(), String> {
+    use std::io::Read as _;
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(bytes))
+        .map_err(|error| error.to_string())
 }
 
 fn literal_text(value: &Literal) -> Cow<'_, str> {

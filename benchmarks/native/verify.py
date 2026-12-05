@@ -1,29 +1,37 @@
 #!/usr/bin/env python3
-"""Verify Kip native programs against the unmodified batch fixture corpus."""
+"""Verify linked and standalone Kip executables against the original batch fixtures."""
 
 import argparse
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 
-def execute(command, directory, environment, stdin=b""):
-    return subprocess.run(
-        command,
-        cwd=directory,
-        env=environment,
-        input=stdin,
-        capture_output=True,
-        timeout=90,
-    )
+def execute(command, directory, environment, stdin=b"", *, timings=None, phase=None):
+    start = time.perf_counter()
+    try:
+        return subprocess.run(
+            command,
+            cwd=directory,
+            env=environment,
+            input=stdin,
+            capture_output=True,
+            timeout=90,
+        )
+    finally:
+        if timings is not None:
+            timings[phase] = time.perf_counter() - start
 
 
 def with_fixtures(root, directory, group):
-    shutil.copytree(root / "tests" / group, directory / "tests" / group)
-    shutil.copytree(root / "lib", directory / "lib")
+    ignore = shutil.ignore_patterns("*.tmp", "*.iz")
+    shutil.copytree(root / "tests" / group, directory / "tests" / group, ignore=ignore)
+    shutil.copytree(root / "lib", directory / "lib", ignore=ignore)
 
 
 def fixture_environment(fixture, environment):
@@ -31,7 +39,7 @@ def fixture_environment(fixture, environment):
     if not path.exists():
         return environment
     overrides = {}
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.lstrip()
         if not line or line.startswith("#"):
             continue
@@ -40,16 +48,135 @@ def fixture_environment(fixture, environment):
     return environment | overrides
 
 
+def snapshot(directory):
+    return {
+        path.relative_to(directory): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file() and path.suffix != ".iz"
+    }
+
+
+def file_effects(directory, before):
+    after = snapshot(directory)
+    return {
+        path: after.get(path)
+        for path in before.keys() | after.keys()
+        if before.get(path) != after.get(path)
+    }
+
+
 def normalized(value, directory):
     return value.replace(os.fsencode(directory), b"<fixture>")
 
 
-def verify(fixture, root, environment, scratch, interpreter, compiler, flags):
-    group = fixture.parent.name
-    path = fixture.relative_to(root)
-    should_succeed = group == "succeed"
+def compare_output(actual, directory, expected, interpreted):
+    if actual.returncode != expected.returncode:
+        raise RuntimeError(f"Exit code differs: {actual.returncode} != {expected.returncode}")
+    for stream in ("stdout", "stderr"):
+        result = normalized(getattr(actual, stream), directory)
+        reference = normalized(getattr(expected, stream), interpreted)
+        if result != reference:
+            raise RuntimeError(f"{stream} differs: {result!r} != {reference!r}")
+
+
+def require_elf(artifact):
+    with artifact.open("rb") as stream:
+        header = stream.read(20)
+    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 62:
+        raise RuntimeError("Compiler output is not a 64-bit x86 ELF file")
+
+
+def verify_native(mode, args, case, path, environment, stdin, argv, expected, interpreted, effects):
+    timings = {}
+    cwd = case / mode
+    build_dir = case / f"{mode}-build"
+    artifact = build_dir / "program"
+    try:
+        with_fixtures(args.root, cwd, path.parent.name)
+        build_dir.mkdir()
+        before = snapshot(cwd)
+        command = [args.compiler, *args.compiler_flag]
+        phase = "link"
+        emitted = artifact
+        if mode == "standalone":
+            command.append("--emit=standalone-rust")
+            phase = "emit"
+            emitted = build_dir / "program.rs"
+        process = execute(
+            [*command, "-o", emitted, path], cwd, environment, timings=timings, phase=phase
+        )
+        writes = file_effects(cwd, before)
+        if writes:
+            raise RuntimeError(f"Compilation changed fixture files: {sorted(map(str, writes))}")
+
+        runtime_failure = "Değerleme hatası:".encode() in expected.stderr
+        must_reject = expected.returncode != 0 and not runtime_failure
+        if must_reject:
+            if process.returncode == 0:
+                raise RuntimeError("Compiler accepted a program expected to fail at compile time")
+            if emitted.exists():
+                raise RuntimeError("Compiler wrote an output file after rejecting the fixture")
+            compare_output(process, cwd, expected, interpreted)
+            return {"status": "rejected", "seconds": timings}
+
+        if process.returncode:
+            raise RuntimeError(
+                f"Compiler exited {process.returncode}: {process.stderr.decode(errors='replace').strip()}"
+            )
+        if mode == "standalone":
+            # This directory holds only the generated source before invoking rustc.
+            rust_env = {
+                name: value for name, value in environment.items()
+                if name not in {"RUST_PATH", "KIPC_RUNTIME"}
+            }
+            process = execute(
+                [args.rustc, "--edition=2024", "-O", emitted.name, "-o", artifact.name],
+                build_dir,
+                rust_env,
+                timings=timings,
+                phase="rustc",
+            )
+            if process.returncode:
+                raise RuntimeError(
+                    f"rustc exited {process.returncode}: {process.stderr.decode(errors='replace').strip()}"
+                )
+            emitted.unlink()
+        require_elf(artifact)
+
+        # Keep runtime data and its directory layout after removing all Kip source.
+        for source in cwd.rglob("*.kip"):
+            source.unlink()
+        before = snapshot(cwd)
+        native_env = {
+            name: value for name, value in environment.items()
+            if name not in {"KIP_CACHE_DIR", "KIPC_CACHE_DIR", "KIPC_RUNTIME", "KIPC_RUSTC", "RUST_PATH"}
+        } | {"PATH": ""}
+        actual = execute([artifact, *argv], cwd, native_env, stdin, timings=timings, phase="run")
+        compare_output(actual, cwd, expected, interpreted)
+        actual_effects = file_effects(cwd, before)
+        if actual_effects != effects:
+            changed = sorted(
+                str(path) for path in actual_effects.keys() | effects.keys()
+                if (path in actual_effects) != (path in effects)
+                or actual_effects.get(path) != effects.get(path)
+            )
+            raise RuntimeError(f"Runtime file effects differ for {changed}")
+        status = "runtime-failure" if runtime_failure else "ran"
+        return {"status": status, "seconds": timings}
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        return {
+            "status": "failed",
+            "phase": next(reversed(timings), "setup"),
+            "message": str(error),
+            "seconds": timings,
+        }
+
+
+def verify(fixture, args, modes, environment, scratch):
+    path = fixture.relative_to(args.root)
+    should_succeed = path.parent.name == "succeed"
     args_path = fixture.with_suffix(".args")
-    args = args_path.read_text().split() if args_path.exists() else []
+    argv = args_path.read_text(encoding="utf-8").split() if args_path.exists() else []
     input_path = fixture.with_suffix(".in")
     stdin = input_path.read_bytes() if input_path.exists() else b""
     environment = fixture_environment(fixture, environment)
@@ -57,46 +184,33 @@ def verify(fixture, root, environment, scratch, interpreter, compiler, flags):
     with tempfile.TemporaryDirectory(prefix="case-", dir=scratch) as directory:
         case = Path(directory)
         interpreted = case / "interpreted"
-        compiled = case / "compiled"
-        with_fixtures(root, interpreted, group)
-        with_fixtures(root, compiled, group)
-        baseline = execute([interpreter, "--exec", path, *args], interpreted, environment, stdin)
-        expected = fixture.with_suffix(".err")
-        expected_error = expected.read_bytes().rstrip() if expected.exists() else b""
-        if should_succeed != (baseline.returncode == 0):
-            raise RuntimeError(f"Interpreter unexpectedly returned {baseline.returncode}: {baseline.stderr!r}")
-        if expected_error and expected_error not in (baseline.stdout + baseline.stderr):
-            raise RuntimeError(f"Interpreter diagnostic mismatch: {baseline.stderr!r}")
-
-        artifact = case / "program"
-        build = execute([compiler, *flags, "-o", artifact, path], compiled, environment)
-        if build.returncode:
-            if should_succeed:
-                raise RuntimeError(f"Compiler failed: {build.stderr.decode(errors='replace')}")
-            if artifact.exists():
-                raise RuntimeError("Compiler emitted a file after rejecting the fixture")
-            if b"De\xc4\x9ferleme hatas\xc4\xb1" in baseline.stderr:
-                raise RuntimeError("Compiler rejected a program which should fail at runtime")
-            if expected_error and expected_error not in (build.stdout + build.stderr):
-                raise RuntimeError(f"Compiler diagnostic mismatch: {build.stderr!r}")
-            if normalized(build.stderr, compiled) != normalized(baseline.stderr, interpreted):
-                raise RuntimeError(f"Compiler stderr differs: {build.stderr!r} != {baseline.stderr!r}")
-            return "rejected"
-
-        # ELF e_machine=62 (x86-64), ELFCLASS64, ELFDATA2LSB.
-        header = artifact.open("rb").read(20)
-        if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 62:
-            raise RuntimeError("Compiler output is not a 64-bit x86 ELF file")
-
-        # Remove the compiler and interpreter from PATH for the native run.
-        actual = execute([artifact, *args], compiled, environment | {"PATH": ""}, stdin)
-        if actual.returncode != baseline.returncode:
-            raise RuntimeError(f"Exit code differs: {actual.returncode} != {baseline.returncode}")
-        if normalized(actual.stdout, compiled) != normalized(baseline.stdout, interpreted):
-            raise RuntimeError(f"Stdout differs: {actual.stdout!r} != {baseline.stdout!r}")
-        if normalized(actual.stderr, compiled) != normalized(baseline.stderr, interpreted):
-            raise RuntimeError(f"Stderr differs: {actual.stderr!r} != {baseline.stderr!r}")
-        return "ran" if should_succeed else "runtime-failure"
+        with_fixtures(args.root, interpreted, path.parent.name)
+        before = snapshot(interpreted)
+        timings = {}
+        expected = execute(
+            [args.interpreter, "--exec", path, *argv],
+            interpreted,
+            environment,
+            stdin,
+            timings=timings,
+            phase="run",
+        )
+        error_path = fixture.with_suffix(".err")
+        expected_error = error_path.read_bytes().rstrip() if error_path.exists() else b""
+        if should_succeed != (expected.returncode == 0):
+            raise RuntimeError(f"Interpreter unexpectedly returned {expected.returncode}: {expected.stderr!r}")
+        if expected_error and expected_error not in (expected.stdout + expected.stderr):
+            raise RuntimeError(f"Interpreter diagnostic mismatch: {expected.stderr!r}")
+        effects = file_effects(interpreted, before)
+        return {
+            "interpreter_seconds": timings["run"],
+            "modes": {
+                mode: verify_native(
+                    mode, args, case, path, environment, stdin, argv, expected, interpreted, effects
+                )
+                for mode in modes
+            },
+        }
 
 
 def main():
@@ -104,14 +218,34 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--interpreter", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--mode", choices=["linked", "standalone", "both"], default="linked")
+    parser.add_argument("--rustc", help="Rust compiler override for both modes")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--group", choices=["both", "fail", "succeed"], default="both")
     parser.add_argument("--compiler-flag", action="append", default=[])
+    parser.add_argument("--json", type=Path, help="write fixture outcomes and per-phase wall seconds")
+    parser.add_argument("--allow-failures", action="store_true", help="report failures without a nonzero exit")
     args = parser.parse_args()
-    root = args.root.resolve()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    args.root = args.root.resolve()
+    args.interpreter = args.interpreter.resolve()
+    args.compiler = args.compiler.resolve()
+    modes = ("linked", "standalone") if args.mode == "both" else (args.mode,)
+    override_rustc = args.rustc is not None
+    if override_rustc or "standalone" in modes:
+        requested = args.rustc or os.environ.get("KIPC_RUSTC", "rustc")
+        rustc = shutil.which(requested)
+        if rustc is None:
+            parser.error(f"cannot run rustc: {requested}")
+        args.rustc = Path(rustc).absolute()
     groups = ("succeed", "fail") if args.group == "both" else (args.group,)
-    fixtures = [fixture for group in groups for fixture in sorted((root / "tests" / group).glob("*.kip"))]
-    counts = {"ran": 0, "rejected": 0, "runtime-failure": 0, "failed": 0}
+    fixtures = [
+        fixture for group in groups for fixture in sorted((args.root / "tests" / group).glob("*.kip"))
+    ]
+    counts = {mode: {"ran": 0, "rejected": 0, "runtime-failure": 0, "failed": 0} for mode in modes}
+    results = {}
+    start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="kipc-corpus-") as directory:
         scratch = Path(directory)
         environment = os.environ | {
@@ -119,30 +253,45 @@ def main():
             "KIPC_CACHE_DIR": str(scratch / "native-cache"),
             "KIP_RANDOM_SEED": "12345",
         }
+        if override_rustc:
+            environment["KIPC_RUSTC"] = str(args.rustc)
         warm = scratch / "warm.kip"
-        warm.write_text("(5'le 2'nin toplamını) yaz.\n")
-        interpreter = args.interpreter.resolve()
-        compiler = args.compiler.resolve()
-        initial = execute([interpreter, "--exec", warm], scratch, environment)
+        warm.write_text("(5'le 2'nin toplamını) yaz.\n", encoding="utf-8")
+        initial = execute([args.interpreter, "--exec", warm], scratch, environment)
         if (initial.returncode, initial.stdout) != (0, b"7\n"):
             raise RuntimeError(f"Interpreter warmup failed: {initial.stderr!r}")
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {
-                pool.submit(verify, fixture, root, environment, scratch, interpreter, compiler, args.compiler_flag): fixture
+                pool.submit(verify, fixture, args, modes, environment, scratch): fixture
                 for fixture in fixtures
             }
             for future in concurrent.futures.as_completed(futures):
-                fixture = futures[future]
+                fixture = futures[future].relative_to(args.root)
                 try:
-                    status = future.result()
+                    outcome = future.result()
                 except Exception as error:
-                    counts["failed"] += 1
-                    print(f"FAIL {fixture.relative_to(root)}: {error}", flush=True)
-                else:
-                    counts[status] += 1
-                    print(f"{status} {fixture.relative_to(root)}", flush=True)
-    print(counts)
-    return int(bool(counts["failed"]))
+                    outcome = {
+                        "modes": {
+                            mode: {"status": "failed", "phase": "interpreter", "message": str(error)}
+                            for mode in modes
+                        }
+                    }
+                results[str(fixture)] = outcome
+                for mode, record in outcome["modes"].items():
+                    status = record["status"]
+                    counts[mode][status] += 1
+                    prefix = f"{mode} " if args.mode == "both" else ""
+                    if status == "failed":
+                        print(f"{prefix}FAIL {fixture} [{record['phase']}]: {record['message']}", flush=True)
+                    else:
+                        print(f"{prefix}{status} {fixture}", flush=True)
+    wall_seconds = time.perf_counter() - start
+    print(counts["linked"] if args.mode == "linked" else counts)
+    if args.json:
+        report = {"wall_seconds": wall_seconds, "jobs": args.jobs, "counts": counts, "cases": results}
+        args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return int(not args.allow_failures and any(result["failed"] for result in counts.values()))
 
 
 if __name__ == "__main__":

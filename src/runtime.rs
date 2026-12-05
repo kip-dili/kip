@@ -1,25 +1,31 @@
 //! Case-ordered evaluation and overload dispatch.
+#[cfg(kip_frontend)]
 mod lowered;
+#[cfg(kip_frontend)]
 #[doc(hidden)]
 pub mod native;
+#[cfg(kip_frontend)]
 mod primitives;
+#[cfg(kip_frontend)]
 mod trace;
 
+#[cfg(kip_frontend)]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::fmt;
 
+#[cfg(kip_frontend)]
 use lowered::{Binding, Executable, ExecutableClause, Kind, Reference};
 use std::io::{BufRead, Write};
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::ast::{
-    Case, Clause, Expression, ExpressionKind, Identifier, Literal, Parameter, Pattern, PatternKind,
-    Statement, Type, TypeKind, argument_order,
-};
+use crate::ast::{Case, Identifier, Literal, Pattern, PatternKind, Type, TypeKind, argument_order};
+#[cfg(kip_frontend)]
+use crate::ast::{Clause, Expression, ExpressionKind, Parameter, Statement};
+#[cfg(kip_frontend)]
 use crate::names::{infinitive_stem, reference_names};
 use crate::source::Span;
 pub(crate) use primitives::show_float;
@@ -27,6 +33,7 @@ pub(crate) use primitives::show_float;
 type Result<T> = std::result::Result<T, EvalError>;
 type RcValue = Rc<Value>;
 type Environment = HashMap<Identifier, RcValue>;
+#[cfg(kip_frontend)]
 type Frame = [Option<RcValue>];
 
 #[derive(Debug, Clone)]
@@ -54,6 +61,7 @@ impl FunctionValue {
         &self.options[0].name
     }
 
+    #[cfg(kip_frontend)]
     fn evaluates_bare(&self, case: Case, identifier: &Identifier) -> bool {
         self.evaluates_bare_case(case, infinitive_stem(&identifier.name).is_some())
     }
@@ -77,6 +85,7 @@ struct Definition {
 
 #[derive(Debug)]
 enum Implementation {
+    #[cfg(kip_frontend)]
     User {
         parameters: Vec<Parameter>,
         clauses: Vec<Clause>,
@@ -102,6 +111,7 @@ struct ArgumentCases {
 }
 
 impl ArgumentCases {
+    #[cfg(kip_frontend)]
     fn new(primary: Case) -> Self {
         let mut available = 1 << primary as u8;
         if primary == Case::Possessive {
@@ -110,6 +120,7 @@ impl ArgumentCases {
         Self { primary, available }
     }
 
+    #[cfg(kip_frontend)]
     fn from_expression(expression: &Expression) -> Self {
         let mut cases = Self::new(expression.annotation.case);
         if let ExpressionKind::Reference { candidates, .. } = &expression.kind {
@@ -195,6 +206,7 @@ struct Call {
     span: Span,
 }
 
+#[cfg(kip_frontend)]
 impl Call {
     fn bindings(&self, parameters: &[Parameter]) -> Environment {
         parameters
@@ -279,6 +291,7 @@ pub struct Runtime<I, O> {
     output: O,
     values: Environment,
     definitions: HashMap<Identifier, Vec<Rc<Definition>>>,
+    #[cfg(kip_frontend)]
     global_sites: usize,
     cached_globals: Vec<Option<RcValue>>,
     active_definition: Option<Rc<Definition>>,
@@ -298,6 +311,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             output,
             values: HashMap::new(),
             definitions: HashMap::new(),
+            #[cfg(kip_frontend)]
             global_sites: 0,
             cached_globals: Vec::new(),
             active_definition: None,
@@ -315,6 +329,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         &mut self.output
     }
 
+    #[cfg(kip_frontend)]
     pub fn statement(&mut self, statement: Statement) -> Result<Option<RcValue>> {
         match statement {
             Statement::Value { name, value, .. } => {
@@ -366,6 +381,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         Ok(None)
     }
 
+    #[cfg(kip_frontend)]
     pub fn evaluate(&mut self, expression: &Expression) -> Result<RcValue> {
         let (expression, frame_size) = lowered::expression(expression);
         self.evaluate_in(&expression, &mut vec![None; frame_size])
@@ -388,6 +404,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         options.insert(position, Rc::new(definition));
     }
 
+    #[cfg(kip_frontend)]
     fn evaluate_in(&mut self, expression: &Executable, context: &mut Frame) -> Result<RcValue> {
         let flow = self.tail(expression, context)?;
         self.force(flow)
@@ -400,6 +417,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         }
     }
 
+    #[cfg(kip_frontend)]
     fn tail(&mut self, expression: &Executable, environment: &mut Frame) -> Result<Flow> {
         let span = expression.annotation.span;
         match &expression.kind {
@@ -504,6 +522,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         }
     }
 
+    #[cfg(kip_frontend)]
     fn resolve_lowered(
         &mut self,
         reference: &Reference,
@@ -542,6 +561,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         Ok(value)
     }
 
+    #[cfg(kip_frontend)]
     fn resolve_reference(
         &self,
         expression: &Expression,
@@ -624,6 +644,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                         Flow::TailCall(next) => call = next,
                     }
                 }
+                #[cfg(kip_frontend)]
                 Implementation::User {
                     execution,
                     frame_size,
@@ -652,6 +673,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 }
 
+#[cfg(kip_frontend)]
 fn select_executable_clause<'a>(
     clauses: &'a [ExecutableClause],
     subject: Option<&RcValue>,
@@ -674,6 +696,7 @@ fn select_executable_clause<'a>(
     })
 }
 
+#[cfg(kip_frontend)]
 impl Argument {
     fn from_expression(argument: &Executable, value: RcValue) -> Self {
         Self {
@@ -721,6 +744,7 @@ fn exact_binary_primitive<'a>(
     None
 }
 
+#[cfg(kip_frontend)]
 fn select_clause<'a, 'env, T: 'a>(
     mut clauses: impl Iterator<Item = (&'a Pattern, &'a T)>,
     subject: Option<&RcValue>,
@@ -957,6 +981,7 @@ fn value_matches(ty: &Type, value: &Value) -> bool {
     }
 }
 
+#[cfg(kip_frontend)]
 fn match_pattern(pattern: &Pattern, value: &RcValue, environment: &mut Environment) -> bool {
     match_pattern_with(pattern, value, &mut |name, value| {
         environment.insert(name.clone(), Rc::clone(value));

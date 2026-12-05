@@ -229,15 +229,19 @@ skip the automatic prelude with `--no-prelude`, or select diagnostic
 language with `--lang tr|en`. Use `--emit=rust` to inspect generated Rust
 on stdout or write it to a file with `-o`.
 
-Use `--emit=standalone-rust` for the experimental typed backend. It supports
-the DPLL solver and emits direct Rust functions, typed values, and closures.
-The resulting source builds with `rustc` and the Rust standard library.
+Use `--emit=standalone-rust` to build a Kip program with `rustc` and the Rust
+standard library. The generated file includes the execution support for Kip
+values, overloads, primitives, and tail calls. Imports and type checking run
+in `kipc` before emission.
 
 ```bash
 target/release/kipc --emit=standalone-rust -o dpll.rs tests/succeed/dpll.kip
 rustc --edition=2024 -O dpll.rs -o dpll
 ./dpll
 ```
+
+Use `--emit=typed-rust` for the experimental backend that specializes a
+subset of Kip, including the DPLL solver, to typed Rust calls and closures.
 
 The compiler uses the Rust toolchain that built it and a matching link-time
 Kip runtime. An installed compiler can build that runtime once into its local
@@ -247,6 +251,7 @@ cache. Set `KIPC_CACHE_DIR` to select the cache directory. `--runtime PATH`
 
 ```bash
 python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc
+python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc --mode standalone
 python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
 python3 benchmarks/native/standalone.py --kipc target/release/kipc --warm-compiles 3
 ```

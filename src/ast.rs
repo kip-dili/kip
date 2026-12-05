@@ -1,13 +1,19 @@
 use std::fmt;
 use std::sync::Arc;
 
+#[cfg(kip_frontend)]
 use num_bigint::BigInt;
+
+#[cfg(not(kip_frontend))]
+use crate::integer::Integer as BigInt;
 
 use crate::source::Span;
 
+#[cfg(kip_frontend)]
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Identifier {
     pub qualifiers: Vec<Arc<str>>,
     pub name: Arc<str>,
@@ -65,9 +71,8 @@ impl fmt::Display for Identifier {
     }
 }
 
-#[derive(
-    Deserialize, Serialize, Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
-)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Case {
     #[default]
     Nominative,
@@ -155,7 +160,8 @@ pub fn argument_order(expected: &[Case], actual: &[Case]) -> Option<Vec<usize>> 
         .collect()
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PrimitiveType {
     String,
     Integer,
@@ -174,19 +180,22 @@ impl PrimitiveType {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Annotation {
     pub case: Case,
     pub span: Span,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Type {
     pub annotation: Annotation,
     pub kind: TypeKind,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKind {
     Primitive(PrimitiveType),
     Function(Box<Type>, Box<Type>),
@@ -234,7 +243,8 @@ impl Type {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     String(Arc<str>),
     Integer(BigInt),
@@ -253,18 +263,23 @@ impl Literal {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Name {
     pub identifier: Identifier,
     pub annotation: Annotation,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Expression {
     pub annotation: Annotation,
     pub kind: ExpressionKind,
 }
 
+#[cfg(kip_frontend)]
 impl Expression {
     pub(crate) fn reference_name(&self) -> Option<&Identifier> {
         match &self.kind {
@@ -290,7 +305,9 @@ impl Expression {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ExpressionKind {
     Reference {
         identifier: Identifier,
@@ -314,13 +331,15 @@ pub enum ExpressionKind {
     Ascribe(Box<Type>, Box<Expression>),
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
     pub annotation: Annotation,
     pub kind: PatternKind,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PatternKind {
     Wildcard,
     Variable(Identifier),
@@ -329,13 +348,17 @@ pub enum PatternKind {
     List(Vec<Pattern>),
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Clause {
     pub pattern: Pattern,
     pub body: Expression,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub name: Name,
     pub ty: Type,
@@ -343,13 +366,17 @@ pub struct Parameter {
     pub callable_label: Option<Identifier>,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Constructor {
     pub name: Name,
     pub fields: Vec<Type>,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[cfg(kip_frontend)]
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     Value {
         name: Name,

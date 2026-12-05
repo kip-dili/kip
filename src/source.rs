@@ -1,12 +1,52 @@
 use std::ops::Range;
+use std::{fmt, path::Path};
 
-/// Half-open byte range in a UTF-8 source buffer.
+#[cfg(kip_frontend)]
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+/// Half-open byte range in a UTF-8 source buffer.
+#[cfg_attr(kip_frontend, derive(Deserialize, Serialize))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    Turkish,
+    English,
+}
+
+impl Language {
+    pub fn text(self, turkish: &'static str, english: &'static str) -> &'static str {
+        match self {
+            Self::Turkish => turkish,
+            Self::English => english,
+        }
+    }
+}
+
+pub(crate) fn display_location(
+    f: &mut fmt::Formatter<'_>,
+    path: &Path,
+    location: Option<(&str, Span)>,
+) -> fmt::Result {
+    write!(f, "{}", path.display())?;
+    if let Some((source, span)) = location {
+        let prefix = &source[..source.floor_char_boundary(span.start.min(source.len()))];
+        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
+            + 1;
+        write!(f, ":{line}:{column}")?;
+    }
+    f.write_str(": ")
 }
 
 impl Span {
