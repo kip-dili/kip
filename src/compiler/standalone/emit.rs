@@ -54,7 +54,7 @@ impl Emitter<'_> {
                 let mut locals = Locals::new();
                 for parameter in parameters {
                     let local = self.local();
-                    parameter_types.push(self.parameter_type(&parameter.ty, &mut generics)?);
+                    parameter_types.push(self.ty(&parameter.ty, &mut generics)?);
                     parameter_names.push(local.clone());
                     locals.insert(parameter.name.identifier.clone(), local);
                 }
@@ -117,21 +117,21 @@ impl Emitter<'_> {
                     let fields = constructor
                         .fields
                         .iter()
-                        .map(|field| {
-                            if embeds(field, &name.identifier) {
-                                return Err(unsupported(format!(
-                                    "recursive type {}",
-                                    name.identifier
-                                )));
-                            }
-                            self.ty(field, &mut generics)
-                        })
+                        .map(|field| self.ty(field, &mut generics))
                         .collect::<Result<Vec<_>>>()?;
                     writeln!(variants, "V{index}({}),", fields.join(", ")).unwrap();
                 }
+                if !generics.is_empty() {
+                    let names = generic_names(&generics).join(", ");
+                    writeln!(
+                        variants,
+                        "Marker(std::marker::PhantomData<fn() -> ({names},)>),"
+                    )
+                    .unwrap();
+                }
                 let generics = declare_generics(&generics);
                 Ok(format!(
-                    "\n// Kip type {}\n#[derive(Clone)]\nenum T{id}{generics} {{\n{variants}}}\n",
+                    "\n// Kip type {}\nenum T{id}{generics} {{\n{variants}}}\n",
                     name.identifier
                 ))
             }
@@ -170,7 +170,7 @@ impl Emitter<'_> {
                 }
                 let function = self.expression(function, locals)?;
                 let args = self.arguments(arguments, locals)?;
-                Ok(format!("({function})({})", args.join(", ")))
+                Ok(self.invoke_callable(&function, &args))
             }
             ExpressionKind::Match { scrutinee, clauses } => {
                 let value = self.expression(scrutinee, locals)?;
@@ -229,26 +229,25 @@ impl Emitter<'_> {
                 if values.is_empty() {
                     Ok(format!("{local}.clone()"))
                 } else {
-                    Ok(format!("{local}({})", values.join(", ")))
+                    Ok(self.invoke_callable(&format!("{local}.clone()"), &values))
                 }
             }
             CallTarget::Value(name) => {
                 let id = self.values.get(name).ok_or_else(|| unsupported(name))?;
-                if !values.is_empty() {
-                    return Err(unsupported(format!("call to value {name}")));
-                }
                 let message = format!("value {name} must be initialized");
-                Ok(format!(
-                    "VALUE_{id}.with(|cell| cell.get().expect({message:?}).clone())"
-                ))
+                let value =
+                    format!("VALUE_{id}.with(|cell| cell.get().expect({message:?}).clone())");
+                Ok(self.invoke_callable(&value, &values))
             }
             CallTarget::Definition { unit, name, order } => {
                 let names: Vec<_> = values.iter().map(|_| self.local()).collect();
-                let mut captures = Vec::new();
-                let partial = order.iter().any(Option::is_none);
+                let last_unbound = order.iter().rposition(Option::is_none);
+                let partial = last_unbound.is_some();
+                let mut unbound = Vec::new();
                 let arranged: Vec<_> = order
                     .iter()
-                    .map(|slot| {
+                    .enumerate()
+                    .map(|(position, slot)| {
                         if let Some(index) = slot {
                             let argument = &names[*index];
                             if partial {
@@ -257,9 +256,13 @@ impl Emitter<'_> {
                                 argument.clone()
                             }
                         } else {
-                            let argument = self.local();
-                            captures.push(argument.clone());
-                            argument
+                            let parameter = self.local();
+                            unbound.push(parameter.clone());
+                            if Some(position) == last_unbound {
+                                parameter
+                            } else {
+                                format!("{parameter}.clone()")
+                            }
                         }
                     })
                     .collect();
@@ -276,11 +279,7 @@ impl Emitter<'_> {
                     }
                 } else {
                     let call = self.apply(*unit, name, &arranged, &selected.result)?;
-                    if partial {
-                        format!("move |{}| {call}", captures.join(", "))
-                    } else {
-                        call
-                    }
+                    self.curry(call, &names, &unbound, &selected.result)?
                 };
                 if values.is_empty() {
                     return Ok(call);
@@ -295,6 +294,66 @@ impl Emitter<'_> {
         }
     }
 
+    fn invoke_callable(&mut self, function: &str, arguments: &[String]) -> String {
+        if arguments.is_empty() {
+            return function.to_owned();
+        }
+        let value = self.local();
+        let mut block = format!("{{\nlet {value} = {function};\n");
+        let arguments = arguments
+            .iter()
+            .map(|argument| {
+                let name = self.local();
+                writeln!(block, "let {name} = {argument};").unwrap();
+                name
+            })
+            .collect::<Vec<_>>();
+        let applied = arguments.iter().fold(value, |function, argument| {
+            format!("({function})(source_file, {argument})")
+        });
+        writeln!(block, "{applied}\n}}").unwrap();
+        block
+    }
+
+    fn curry(
+        &mut self,
+        mut body: String,
+        supplied: &[String],
+        unbound: &[String],
+        term: &Term,
+    ) -> Result<String> {
+        let mut result = term;
+        let mut domains = Vec::with_capacity(unbound.len());
+        for _ in unbound {
+            let Term::Arrow(domain, image) = result else {
+                return Err(unsupported("the type of a partial application"));
+            };
+            let mut generics = Generics::new();
+            let domain = self.ty(&domain.surface_type(), &mut generics)?;
+            domains.push(if generics.is_empty() {
+                domain
+            } else {
+                "_".into()
+            });
+            result = image;
+        }
+        for (index, (name, domain)) in unbound.iter().zip(domains).enumerate().rev() {
+            let captures: String = if index == 0 {
+                String::new()
+            } else {
+                supplied
+                    .iter()
+                    .chain(&unbound[..index])
+                    .map(|name| format!("let {name} = {name}.clone();\n"))
+                    .collect()
+            };
+            body = format!(
+                "{{\n{captures}Rc::new(move |source_file: &str, {name}: {domain}| {{\n{body}\n}}) as Rc<dyn Fn(&str, _) -> _>\n}}"
+            );
+        }
+        Ok(body)
+    }
+
     fn apply(
         &mut self,
         unit: usize,
@@ -304,8 +363,10 @@ impl Emitter<'_> {
     ) -> Result<String> {
         match &self.units[unit].statement {
             Statement::Type { name: owner, .. } => {
-                if self.units[unit].path.starts_with(BUILTIN_ROOT) {
-                    return builtin_constructor(&owner.identifier, name, args);
+                if self.units[unit].path.starts_with(BUILTIN_ROOT)
+                    && let Some(constructor) = builtin_constructor(&owner.identifier, name, args)
+                {
+                    return Ok(constructor);
                 }
                 let &(id, variant) = self
                     .constructors
@@ -315,9 +376,12 @@ impl Emitter<'_> {
                     return Err(unsupported(format!("ambiguous constructor {name}")));
                 }
                 self.pending.insert(unit);
-                Ok(format!("T{unit}::V{variant}({})", args.join(", ")))
+                Ok(format!("Rc::new(T{unit}::V{variant}({}))", args.join(", ")))
             }
-            Statement::PrimitiveFunction { .. } => primitive(name, args, result),
+            Statement::PrimitiveFunction { parameters, .. } => {
+                let input = parameters.first().map(|parameter| &parameter.ty.kind);
+                primitive(name, args, input, result)
+            }
             Statement::Function { .. } => {
                 if self.units[unit].path.strip_prefix(BUILTIN_ROOT).ok()
                     == Some(Path::new("temel/liste.kip"))
@@ -420,30 +484,28 @@ impl Emitter<'_> {
                 else {
                     unreachable!()
                 };
-                if self.units[unit].path.starts_with(BUILTIN_ROOT) {
-                    tests.extend(builtin_pattern(
-                        &owner.identifier,
-                        name,
-                        subject,
-                        &variables,
-                    )?);
+                let expected: Vec<_> = constructors[variant]
+                    .fields
+                    .iter()
+                    .map(|field| field.annotation.case)
+                    .collect();
+                let actual: Vec<_> = children.iter().map(|child| child.annotation.case).collect();
+                let ordered = argument_order(&expected, &actual)
+                    .unwrap_or_else(|| (0..children.len()).collect());
+                let fields: Vec<_> = ordered
+                    .iter()
+                    .map(|&index| variables[index].as_str())
+                    .collect();
+                if self.units[unit].path.starts_with(BUILTIN_ROOT)
+                    && let Some(test) = builtin_pattern(&owner.identifier, name, subject, &fields)
+                {
+                    tests.push(test);
                 } else {
                     self.pending.insert(unit);
-                    let expected: Vec<_> = constructors[variant]
-                        .fields
-                        .iter()
-                        .map(|field| field.annotation.case)
-                        .collect();
-                    let actual: Vec<_> =
-                        children.iter().map(|child| child.annotation.case).collect();
-                    let ordered = argument_order(&expected, &actual)
-                        .unwrap_or_else(|| (0..children.len()).collect());
-                    let fields = ordered
-                        .iter()
-                        .map(|index| variables[*index].as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    tests.push(format!("let T{unit}::V{variant}({fields}) = {subject}"));
+                    let fields = fields.join(", ");
+                    tests.push(format!(
+                        "let T{unit}::V{variant}({fields}) = {subject}.as_ref()"
+                    ));
                 }
                 for (child, variable) in children.iter().zip(&variables) {
                     self.pattern(child, variable, locals, tests, bindings)?;
@@ -451,15 +513,6 @@ impl Emitter<'_> {
             }
         }
         Ok(())
-    }
-
-    fn parameter_type(&mut self, ty: &Type, generics: &mut Generics) -> Result<String> {
-        if let TypeKind::Function(domain, result) = &ty.kind {
-            let domain = self.ty(domain, generics)?;
-            let result = self.ty(result, generics)?;
-            return Ok(format!("impl Fn({domain}) -> {result} + Clone"));
-        }
-        self.ty(ty, generics)
     }
 
     fn ty(&mut self, ty: &Type, generics: &mut Generics) -> Result<String> {
@@ -489,7 +542,11 @@ impl Emitter<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 self.named_type(name, &items)
             }
-            TypeKind::Function(..) => Err(unsupported("a nested function type")),
+            TypeKind::Function(domain, result) => {
+                let domain = self.ty(domain, generics)?;
+                let result = self.ty(result, generics)?;
+                Ok(format!("Rc<dyn Fn(&str, {domain}) -> {result}>"))
+            }
         }
     }
 
@@ -499,19 +556,20 @@ impl Emitter<'_> {
             .get(name)
             .ok_or_else(|| unsupported(format!("type {name}")))?;
         if self.units[id].path.starts_with(BUILTIN_ROOT) {
-            return match (name.name.as_ref(), items) {
-                ("doğruluk", []) => Ok("bool".into()),
-                ("bitim", []) => Ok("()".into()),
-                ("olasılık", [item]) => Ok(format!("Option<{item}>")),
-                ("liste", [item]) => Ok(format!("List<{item}>")),
-                _ => Err(unsupported(format!("type {name}"))),
-            };
+            match (name.name.as_ref(), items) {
+                ("doğruluk", []) => return Ok("bool".into()),
+                ("bitim", []) => return Ok("()".into()),
+                ("olasılık", [item]) => return Ok(format!("Option<{item}>")),
+                ("liste", [item]) => return Ok(format!("List<{item}>")),
+                ("çift", [left, right]) => return Ok(format!("({left}, {right})")),
+                _ => {}
+            }
         }
         self.pending.insert(id);
         if items.is_empty() {
-            Ok(format!("T{id}"))
+            Ok(format!("Rc<T{id}>"))
         } else {
-            Ok(format!("T{id}<{}>", items.join(", ")))
+            Ok(format!("Rc<T{id}<{}>>", items.join(", ")))
         }
     }
 
@@ -528,11 +586,11 @@ fn list_operation(name: &Identifier, args: &[String]) -> Option<String> {
         ([], "birleşim", [left, right]) => Some(format!("{left}.append(&{right})")),
         ([], "ters", [list]) => Some(format!("{list}.reversed()")),
         ([], "filtre", [list, predicate]) => Some(format!(
-            "{list}.filter(|item| {predicate}((*item).clone()))"
+            "{list}.filter(|item| {predicate}(source_file, (*item).clone()))"
         )),
-        ([], "herhangi", [list, predicate]) => {
-            Some(format!("{list}.any(|item| {predicate}((*item).clone()))"))
-        }
+        ([], "herhangi", [list, predicate]) => Some(format!(
+            "{list}.any(|item| {predicate}(source_file, (*item).clone()))"
+        )),
         _ => None,
     }
 }
@@ -541,23 +599,17 @@ fn declare_generics(generics: &Generics) -> String {
     if generics.is_empty() {
         return String::new();
     }
-    let mut names: Vec<_> = generics.values().collect();
-    names.sort_unstable_by_key(|name| (name.len(), name.as_str()));
-    let parameters = names
-        .iter()
-        .map(|name| format!("{name}: Clone"))
+    let parameters = generic_names(generics)
+        .into_iter()
+        .map(|name| format!("{name}: Clone + 'static"))
         .collect::<Vec<_>>();
     format!("<{}>", parameters.join(", "))
 }
 
-fn embeds(ty: &Type, owner: &Identifier) -> bool {
-    match &ty.kind {
-        TypeKind::Named(name) => name == owner,
-        TypeKind::Application(head, args) => {
-            embeds(head, owner) || args.iter().any(|arg| embeds(arg, owner))
-        }
-        _ => false,
-    }
+fn generic_names(generics: &Generics) -> Vec<&str> {
+    let mut names: Vec<_> = generics.values().map(String::as_str).collect();
+    names.sort_unstable_by_key(|name| (name.len(), *name));
+    names
 }
 
 pub(super) fn function_name(unit: usize, name: &Identifier) -> String {
@@ -590,16 +642,17 @@ fn literal(literal: &Literal) -> String {
     }
 }
 
-fn builtin_constructor(owner: &Identifier, name: &Identifier, args: &[String]) -> Result<String> {
+fn builtin_constructor(owner: &Identifier, name: &Identifier, args: &[String]) -> Option<String> {
     match (owner.name.as_ref(), name.name.as_ref(), args) {
-        ("doğruluk", "doğru", []) => Ok("true".into()),
-        ("doğruluk", "yanlış", []) => Ok("false".into()),
-        ("bitim", "bitimlik", []) => Ok("()".into()),
-        ("olasılık", "yokluk", []) => Ok("None".into()),
-        ("olasılık", "varlığı", [value]) => Ok(format!("Some({value})")),
-        ("liste", "boş", []) => Ok("List::new()".into()),
-        ("liste", "eki", [head, tail]) => Ok(format!("List::cons({head}, {tail})")),
-        _ => Err(unsupported(format!("constructor {name}"))),
+        ("doğruluk", "doğru", []) => Some("true".into()),
+        ("doğruluk", "yanlış", []) => Some("false".into()),
+        ("bitim", "bitimlik", []) => Some("()".into()),
+        ("olasılık", "yokluk", []) => Some("None".into()),
+        ("olasılık", "varlığı", [value]) => Some(format!("Some({value})")),
+        ("liste", "boş", []) => Some("List::new()".into()),
+        ("liste", "eki", [head, tail]) => Some(format!("List::cons({head}, {tail})")),
+        ("çift", "ikilisi", [left, right]) => Some(format!("({left}, {right})")),
+        _ => None,
     }
 }
 
@@ -607,30 +660,38 @@ fn builtin_pattern(
     owner: &Identifier,
     name: &Identifier,
     subject: &str,
-    fields: &[String],
-) -> Result<Option<String>> {
+    fields: &[&str],
+) -> Option<String> {
     match (owner.name.as_ref(), name.name.as_ref(), fields) {
-        ("doğruluk", "doğru", []) => Ok(Some(format!("*{subject}"))),
-        ("doğruluk", "yanlış", []) => Ok(Some(format!("!*{subject}"))),
-        ("bitim", "bitimlik", []) => Ok(None),
-        ("olasılık", "yokluk", []) => Ok(Some(format!("{subject}.is_none()"))),
-        ("olasılık", "varlığı", [value]) => Ok(Some(format!("let Some({value}) = {subject}"))),
-        ("liste", "boş", []) => Ok(Some(format!("{subject}.split_first().is_none()"))),
-        ("liste", "eki", [head, tail]) => Ok(Some(format!(
+        ("doğruluk", "doğru", []) => Some(format!("*{subject}")),
+        ("doğruluk", "yanlış", []) => Some(format!("!*{subject}")),
+        ("bitim", "bitimlik", []) => Some("true".into()),
+        ("olasılık", "yokluk", []) => Some(format!("{subject}.is_none()")),
+        ("olasılık", "varlığı", [value]) => Some(format!("let Some({value}) = {subject}")),
+        ("liste", "boş", []) => Some(format!("{subject}.split_first().is_none()")),
+        ("liste", "eki", [head, tail]) => Some(format!(
             "let Some(({head}, {tail})) = {subject}.split_first()"
-        ))),
-        _ => Err(unsupported(format!("pattern {name}"))),
+        )),
+        ("çift", "ikilisi", [left, right]) => Some(format!("let ({left}, {right}) = {subject}")),
+        _ => None,
     }
 }
 
-fn primitive(name: &Identifier, args: &[String], result: &Term) -> Result<String> {
+fn primitive(
+    name: &Identifier,
+    args: &[String],
+    input: Option<&TypeKind>,
+    result: &Term,
+) -> Result<String> {
     let spelling = name.to_string();
     match (spelling.as_str(), args) {
         ("eşitlik", [a, b]) => Ok(format!("{a} == {b}")),
-        ("fark", [a, b]) if *result == Term::Primitive(PrimitiveType::Integer) => {
+        ("fark", [a, b]) if matches!(input, Some(TypeKind::Primitive(PrimitiveType::Integer))) => {
             Ok(format!("&{a} - &{b}"))
         }
-        ("toplam", [a, b]) if *result == Term::Primitive(PrimitiveType::Integer) => {
+        ("toplam", [a, b])
+            if matches!(input, Some(TypeKind::Primitive(PrimitiveType::Integer))) =>
+        {
             Ok(format!("&{a} + &{b}"))
         }
         ("fark", [a, b]) => Ok(format!("{a} - {b}")),

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Check counterexamples that distinguish static and runtime Kip dispatch."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from standalone_workloads import ROOT
+from verify import execute, file_effects, snapshot, verify_native, with_fixtures
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    source: str
+    stdout: bytes
+    stderr_contains: bytes = b""
+
+    @property
+    def entry(self):
+        group = "fail" if self.stderr_contains else "succeed"
+        return Path("tests") / group / f"{self.name}.kip"
+
+
+def cases():
+    strict = ROOT / "tests/fail/strict-top-level-defn-forward.kip"
+    yield Case(
+        strict.stem,
+        strict.read_text(encoding="utf-8"),
+        b"",
+        strict.with_suffix(".err").read_bytes().rstrip(),
+    )
+    curry = ROOT / "tests/succeed/currying-toplam.kip"
+    yield Case(curry.stem, curry.read_text(encoding="utf-8"), curry.with_suffix(".out").read_bytes())
+
+    yield Case(
+        "forward-through-function",
+        """\
+(bu tam-sayının) (çağırış tam-sayısı), bunun işaretidir.
+
+"önce"yi yaz.
+(1'in çağırışını) yaz.
+
+(bu tam-sayının) (işaret tam-sayısı), 22'dir.
+""",
+        "önce\n".encode(),
+        "Değerleme hatası: işaretidir tanımlı değil.".encode(),
+    )
+    # An empty list has no runtime element to distinguish overloads.
+    yield Case(
+        "empty-list-argument",
+        """\
+(bu tam-sayı listesinin) (işaret tam-sayısı), 11.
+(bu dizge listesinin) (işaret tam-sayısı), 22.
+(bu tam-sayı listesinin) (çağırış tam-sayısı), bunun işaretidir.
+(boşun çağırışını) yaz.
+([1]'in çağırışını) yaz.
+""",
+        b"22\n11\n",
+    )
+    # The inflected spellings must see the callable value after its definition.
+    yield Case(
+        "inflected-alias",
+        """\
+(bu tam-sayının) (özel-işaret tam-sayısı), 11'dir.
+(bu tam-sayının) (başka-işaret tam-sayısı), 99'dur.
+
+(1'in özel-işaretini) yaz.
+
+özel-işareti, başka-işarettir.
+
+(1'in özel-işaretini) yaz.
+(1'in özel-işaret'i) yaz.
+""",
+        b"11\n99\n99\n",
+    )
+    yield Case(
+        "captured-alias",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (özel-ikili tam-sayısı), 11'dir.
+
+eski,
+  özel-ikilidir.
+
+(bu tam-sayının) (şu tam-sayıyla) (özel-ikili tam-sayısı), 22'dir.
+
+(3'ün 5'le eskisini) yaz.
+(3'ün 5'le özel-ikilisini) yaz.
+""",
+        b"11\n22\n",
+    )
+    # Calling a saved partial makes the old definition active during recursion.
+    yield Case(
+        "active-recursion",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (özel-döngü tam-sayısı),
+  (bunla 0'ın eşitliği) doğruysa,
+    11;
+  değilse,
+    (bunla 1'in farkının) şuyla özel-döngüsüdür.
+
+eski,
+  5'le özel-döngüdür.
+
+(bu tam-sayının) (şu tam-sayıyla) (özel-döngü tam-sayısı),
+  22'dir.
+
+(bu tam-sayının) (iş tam-sayının tam-sayısıyla) (uygulayış tam-sayısı),
+  bu işidir.
+
+(3'ün eskiyle uygulayışını) yaz.
+(3'ün 5'le özel-döngüsünü) yaz.
+""",
+        b"11\n22\n",
+    )
+    # The partial keeps its callee and argument. The body sees the new helper
+    # declaration and receives the original argument in the instrumental slot.
+    yield Case(
+        "partial-snapshot",
+        """\
+(bu tam-sayının) (ek-değer tam-sayısı), 11'dir.
+(bu tam-sayının) (şu tam-sayıyla) (özel-katkı tam-sayısı),
+  (bunun ek-değeriyle) (bunla şunun farkının) toplamıdır.
+
+eski,
+  5'le özel-katkıdır.
+
+(bu tam-sayının) (ek-değer tam-sayısı), 22'dir.
+(bu tam-sayının) (şu tam-sayıyla) (özel-katkı tam-sayısı),
+  33'tür.
+
+(bu tam-sayının) (iş tam-sayının tam-sayısıyla) (uygulayış tam-sayısı),
+  bu işidir.
+
+(3'ün eskiyle uygulayışını) yaz.
+(3'ün 5'le özel-katkısını) yaz.
+""",
+        b"20\n33\n",
+    )
+
+
+def check(case, args, scratch, environment):
+    work = scratch / case.name
+    interpreted = work / "interpreted"
+    with_fixtures(args.root, interpreted, case.entry.parent.name)
+    before = snapshot(interpreted)
+    expected = execute([args.interpreter, "--exec", case.entry], interpreted, environment)
+    if case.stderr_contains:
+        matches_diagnostic = case.stderr_contains in expected.stderr
+        exit_code = 1
+    else:
+        matches_diagnostic = not expected.stderr
+        exit_code = 0
+    if expected.returncode != exit_code or expected.stdout != case.stdout or not matches_diagnostic:
+        raise RuntimeError(
+            f"Interpreter returned {expected.returncode}, stdout {expected.stdout!r}, stderr {expected.stderr!r}"
+        )
+    if not args.compiler:
+        return
+    result = verify_native(
+        args.mode, args, work, case.entry, environment, b"", [], expected, interpreted,
+        file_effects(interpreted, before),
+    )
+    if result["status"] == "failed":
+        raise RuntimeError(f"{result['phase']}: {result['message']}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interpreter", type=Path, required=True)
+    parser.add_argument("--compiler", type=Path, help="omit to verify only the interpreter expectations")
+    parser.add_argument("--mode", choices=["typed", "standalone"], default="typed")
+    parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    args.interpreter = args.interpreter.resolve()
+    if args.compiler:
+        args.compiler = args.compiler.resolve()
+        args.compiler_flag = []
+        rustc = shutil.which(args.rustc)
+        if rustc is None:
+            parser.error(f"cannot run rustc: {args.rustc}")
+        args.rustc = Path(rustc).absolute()
+
+    probes = list(cases())
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="kipc-typed-semantics-") as directory:
+        scratch = Path(directory)
+        args.root = scratch / "fixtures"
+        shutil.copytree(ROOT / "lib", args.root / "lib", ignore=shutil.ignore_patterns("*.iz", "*.tmp"))
+        for case in probes:
+            entry = args.root / case.entry
+            entry.parent.mkdir(exist_ok=True, parents=True)
+            entry.write_text(case.source, encoding="utf-8")
+        environment = os.environ | {
+            "KIP_CACHE_DIR": str(scratch / "prelude-cache"),
+            "KIP_RANDOM_SEED": "12345",
+        }
+        warm = scratch / "warm.kip"
+        warm.write_text("(5'le 2'nin toplamını) yaz.\n", encoding="utf-8")
+        startup = execute([args.interpreter, "--exec", warm], scratch, environment)
+        if (startup.returncode, startup.stdout) != (0, b"7\n"):
+            raise RuntimeError(f"Interpreter warmup failed: {startup.stderr!r}")
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            checks = [pool.submit(check, case, args, scratch, environment) for case in probes]
+            for case, check_result in zip(probes, checks):
+                try:
+                    check_result.result()
+                except Exception as error:
+                    failed += 1
+                    print(f"FAIL {case.name}: {error}", flush=True)
+                else:
+                    print(f"PASS {case.name}", flush=True)
+    print(f"{len(probes) - failed}/{len(probes)} dispatch cases passed")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

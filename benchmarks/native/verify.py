@@ -6,10 +6,27 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+
+
+RUST_EMISSION = {"standalone": "--emit=standalone-rust", "typed": "--emit=typed-rust"}
+GENERAL_RUNTIME_MARKERS = {
+    "embedded runtime or AST module": re.compile(
+        rb"(?m)^[ \t]*(?:pub(?:\([^\n)]*\))?\s+)?mod[ \t]+(?:runtime|ast)\s*[;{]"
+    ),
+    "general runtime import": re.compile(rb"(?m)^[ \t]*use[ \t]+(?:crate|kip)::runtime::native\b"),
+    "general runtime entry point": re.compile(
+        rb"(?m)^[ \t]*fn[ \t]+main\(\)[^{\n]*\{[ \t]*Program::run\s*\("
+    ),
+    "general runtime call protocol": re.compile(
+        rb"(?m)^[ \t]*(?:pub[ \t]+)?(?:fn|type)\b[^{}\n]*"
+        rb"(?:\bdyn[ \t]+Machine\b|\bNativeResult[ \t]*<[ \t]*Next[ \t]*>)"
+    ),
+}
 
 
 def execute(command, directory, environment, stdin=b"", *, timings=None, phase=None):
@@ -86,8 +103,17 @@ def require_elf(artifact):
         raise RuntimeError("Compiler output is not a 64-bit x86 ELF file")
 
 
+def require_typed_source(emitted):
+    source = emitted.read_bytes()
+    markers = [name for name, pattern in GENERAL_RUNTIME_MARKERS.items() if pattern.search(source)]
+    if markers:
+        raise RuntimeError(f"Generated Rust contains {', '.join(markers)}")
+    return len(source)
+
+
 def verify_native(mode, args, case, path, environment, stdin, argv, expected, interpreted, effects):
     timings = {}
+    report = {"seconds": timings}
     cwd = case / mode
     build_dir = case / f"{mode}-build"
     artifact = build_dir / "program"
@@ -98,8 +124,8 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
         command = [args.compiler, *args.compiler_flag]
         phase = "link"
         emitted = artifact
-        if mode == "standalone":
-            command.append("--emit=standalone-rust")
+        if mode in RUST_EMISSION:
+            command.append(RUST_EMISSION[mode])
             phase = "emit"
             emitted = build_dir / "program.rs"
         process = execute(
@@ -117,13 +143,19 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
             if emitted.exists():
                 raise RuntimeError("Compiler wrote an output file after rejecting the fixture")
             compare_output(process, cwd, expected, interpreted)
-            return {"status": "rejected", "seconds": timings}
+            return report | {"status": "rejected"}
 
         if process.returncode:
             raise RuntimeError(
                 f"Compiler exited {process.returncode}: {process.stderr.decode(errors='replace').strip()}"
             )
-        if mode == "standalone":
+        if mode == "typed":
+            started = time.perf_counter()
+            try:
+                report["source_bytes"] = require_typed_source(emitted)
+            finally:
+                timings["source-audit"] = time.perf_counter() - started
+        if mode in RUST_EMISSION:
             # This directory holds only the generated source before invoking rustc.
             rust_env = {
                 name: value for name, value in environment.items()
@@ -162,13 +194,12 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
             )
             raise RuntimeError(f"Runtime file effects differ for {changed}")
         status = "runtime-failure" if runtime_failure else "ran"
-        return {"status": status, "seconds": timings}
+        return report | {"status": status}
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        return {
+        return report | {
             "status": "failed",
             "phase": next(reversed(timings), "setup"),
             "message": str(error),
-            "seconds": timings,
         }
 
 
@@ -218,8 +249,13 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--interpreter", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
-    parser.add_argument("--mode", choices=["executable", "standalone", "both", "linked"], default="executable")
-    parser.add_argument("--rustc", help="Rust compiler override for both modes")
+    parser.add_argument(
+        "--mode",
+        choices=["executable", "standalone", "typed", "both", "linked"],
+        default="executable",
+        help="typed audits explicit typed Rust emission with bare rustc",
+    )
+    parser.add_argument("--rustc", help="Rust compiler override")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--group", choices=["both", "fail", "succeed"], default="both")
     parser.add_argument("--compiler-flag", action="append", default=[])
@@ -234,7 +270,7 @@ def main():
     mode = "executable" if args.mode == "linked" else args.mode
     modes = ("executable", "standalone") if mode == "both" else (mode,)
     override_rustc = args.rustc is not None
-    if override_rustc or "standalone" in modes:
+    if override_rustc or any(mode in RUST_EMISSION for mode in modes):
         requested = args.rustc or os.environ.get("KIPC_RUSTC", "rustc")
         rustc = shutil.which(requested)
         if rustc is None:
