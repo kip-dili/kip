@@ -85,7 +85,7 @@ def main():
         warm_artifact = root / "warmup"
         first_compile = run([kipc, "-o", warm_artifact, warmup], settings["native"])
         run([warm_artifact], settings["native"], expected="7")
-        print(f"first compile (cold native prelude cache): {first_compile:.4f}s", flush=True)
+        print(f"first compile (cold caches): {first_compile:.4f}s", flush=True)
 
         for sample, text, stdin, expected in sample_programs():
             metrics = {"compile": [], "native": [], "interpreter": []}

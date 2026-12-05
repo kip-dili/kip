@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify linked and standalone Kip executables against the original batch fixtures."""
+"""Verify compiler-built and rustc-built executables against the batch fixtures."""
 
 import argparse
 import concurrent.futures
@@ -218,7 +218,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--interpreter", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
-    parser.add_argument("--mode", choices=["linked", "standalone", "both"], default="linked")
+    parser.add_argument("--mode", choices=["executable", "standalone", "both", "linked"], default="executable")
     parser.add_argument("--rustc", help="Rust compiler override for both modes")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--group", choices=["both", "fail", "succeed"], default="both")
@@ -231,7 +231,8 @@ def main():
     args.root = args.root.resolve()
     args.interpreter = args.interpreter.resolve()
     args.compiler = args.compiler.resolve()
-    modes = ("linked", "standalone") if args.mode == "both" else (args.mode,)
+    mode = "executable" if args.mode == "linked" else args.mode
+    modes = ("executable", "standalone") if mode == "both" else (mode,)
     override_rustc = args.rustc is not None
     if override_rustc or "standalone" in modes:
         requested = args.rustc or os.environ.get("KIPC_RUSTC", "rustc")
@@ -287,7 +288,7 @@ def main():
                     else:
                         print(f"{prefix}{status} {fixture}", flush=True)
     wall_seconds = time.perf_counter() - start
-    print(counts["linked"] if args.mode == "linked" else counts)
+    print(counts["executable"] if mode == "executable" else counts)
     if args.json:
         report = {"wall_seconds": wall_seconds, "jobs": args.jobs, "counts": counts, "cases": results}
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")

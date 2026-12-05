@@ -1,9 +1,8 @@
 //! Case-ordered evaluation and overload dispatch.
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
+pub(crate) mod emit;
 #[cfg(kip_frontend)]
 mod lowered;
-#[cfg(kip_frontend)]
-#[doc(hidden)]
-pub mod native;
 #[cfg(kip_frontend)]
 mod primitives;
 #[cfg(kip_frontend)]
@@ -92,6 +91,7 @@ enum Implementation {
         execution: Vec<ExecutableClause>,
         frame_size: usize,
     },
+    #[cfg(not(kip_frontend))]
     Native(native::Function),
     Primitive,
     Constructor(Identifier),
@@ -635,6 +635,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             .collect(),
                     }));
                 }
+                #[cfg(not(kip_frontend))]
                 Implementation::Native(body) => {
                     let previous = self.active_definition.replace(Rc::clone(&call.function));
                     let next = body(self, &call.arguments, span);

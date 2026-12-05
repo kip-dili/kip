@@ -157,7 +157,7 @@ pub struct Checked {
     pub ty: Option<Term>,
     pub references: Vec<Reference>,
     #[cfg_attr(
-        not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+        not(all(target_arch = "x86_64", target_os = "linux")),
         allow(dead_code)
     )]
     pub(crate) calls: Vec<ResolvedCall>,
@@ -165,7 +165,7 @@ pub struct Checked {
 
 #[derive(Debug)]
 #[cfg_attr(
-    not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+    not(all(target_arch = "x86_64", target_os = "linux")),
     allow(dead_code)
 )]
 pub(crate) struct ResolvedCall {
@@ -177,7 +177,7 @@ pub(crate) struct ResolvedCall {
 
 #[derive(Debug)]
 #[cfg_attr(
-    not(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only))),
+    not(all(target_arch = "x86_64", target_os = "linux")),
     allow(dead_code)
 )]
 pub(crate) enum CallTarget {
@@ -190,7 +190,7 @@ pub(crate) enum CallTarget {
     },
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only)))]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Checker {
     pub(crate) fn predeclare_unit(&mut self, unit: usize, statement: &Statement) {
         self.unit = Some(unit);

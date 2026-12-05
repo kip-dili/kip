@@ -1,20 +1,4 @@
 //! Runtime interface for ahead-of-time generated Kip programs.
-#[cfg(all(
-    kip_frontend,
-    target_arch = "x86_64",
-    target_os = "linux",
-    not(kipc_sdk_only)
-))]
-mod emit;
-
-#[cfg(all(
-    kip_frontend,
-    target_arch = "x86_64",
-    target_os = "linux",
-    not(kipc_sdk_only)
-))]
-pub(crate) use emit::{linked_rust, prelude_rust, rust, standalone_rust};
-
 use std::ffi::OsString;
 use std::io::{StdinLock, StdoutLock};
 use std::path::PathBuf;
@@ -24,10 +8,6 @@ use std::sync::Arc;
 use crate::source::{Language, display_location};
 
 use super::*;
-
-// The compiler checks for this exported marker in candidate runtime archives.
-#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
-pub static SDK_MARKER: &str = concat!("kipc-sdk:", env!("KIPC_SDK_ID"), ":");
 
 pub type ValueRef = Rc<Value>;
 pub type NativeResult<T> = std::result::Result<T, EvalError>;
@@ -323,7 +303,6 @@ impl Program {
         });
     }
 
-    #[cfg(not(kip_frontend))]
     pub fn invalidate_globals(&mut self) {
         // Preserve the cache invalidation of a pruned declaration.
         self.runtime.cached_globals.clear();

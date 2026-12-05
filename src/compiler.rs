@@ -1,33 +1,27 @@
 //! Command-line driver for Kip's native compiler on x86-64 Linux.
-mod sdk;
 mod standalone;
 
-use sdk::Sdk;
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use crate::engine::{Engine, Error, Language, SourceStatement};
-use crate::runtime::native;
+use crate::engine::{Engine, Error, Language};
+use crate::runtime::emit;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust|typed-rust] [--runtime PATH] [--lang tr|en] FILE\n\
+const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust|typed-rust] [--lang tr|en] FILE\n\
      Compile a Kip module to an x86-64 Linux executable.\n\
-     --emit=rust writes the generated Rust source. Omit -o to emit it on stdout.\n\
-     --emit=standalone-rust writes self-contained Rust for use with rustc alone.\n\
+     --emit=rust and --emit=standalone-rust write self-contained Rust. Omit -o for stdout.\n\
      --emit=typed-rust writes specialized Rust for the experimental typed subset.\n\
-     --runtime selects the matching libkip.rlib or its Cargo profile directory.\n\
-     KIPC_RUNTIME and KIPC_RUSTC override the default link-time runtime and compiler.";
+     KIPC_RUSTC selects the Rust compiler used to build an executable.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Format {
     #[default]
     Executable,
-    LinkedRust,
     StandaloneRust,
     TypedRust,
 }
@@ -39,7 +33,6 @@ struct Options {
     include_dirs: Vec<PathBuf>,
     no_prelude: bool,
     format: Format,
-    runtime: Option<PathBuf>,
     language: Language,
 }
 
@@ -87,11 +80,7 @@ fn options() -> Result<Option<Options>> {
                     result.no_prelude = true;
                     continue;
                 }
-                Some("--emit=rust") => {
-                    result.format = Format::LinkedRust;
-                    continue;
-                }
-                Some("--emit=standalone-rust") => {
+                Some("--emit=rust" | "--emit=standalone-rust") => {
                     result.format = Format::StandaloneRust;
                     continue;
                 }
@@ -107,10 +96,6 @@ fn options() -> Result<Option<Options>> {
                     result
                         .include_dirs
                         .push(args.next().ok_or("-I requires a directory")?.into());
-                    continue;
-                }
-                Some("--runtime") => {
-                    result.runtime = Some(args.next().ok_or("--runtime requires a path")?.into());
                     continue;
                 }
                 Some("--lang") => {
@@ -151,19 +136,13 @@ fn compile(options: &Options) -> Result<()> {
     };
     let input = engine.prepare_file(&options.input)?;
     engine.check_statements(&input)?;
-    let emit_rust = || {
-        if options.format == Format::TypedRust {
-            return standalone::rust(&prelude, &input);
-        }
-        let units: Vec<_> = prelude.iter().chain(&input).cloned().collect();
-        Ok(if options.format == Format::StandaloneRust {
-            native::standalone_rust(&units, &options.input, options.language)
-        } else {
-            native::rust(&units, &options.input, options.language)
-        })
+    let rust = if options.format == Format::TypedRust {
+        standalone::rust(&prelude, &input)?
+    } else {
+        prelude.extend(input);
+        emit::standalone_rust(&prelude, &options.input, options.language)
     };
     if options.format != Format::Executable && options.output.is_none() {
-        let rust = emit_rust()?;
         io::stdout().lock().write_all(rust.as_bytes())?;
         return Ok(());
     }
@@ -188,137 +167,43 @@ fn compile(options: &Options) -> Result<()> {
         .prefix(".kipc-")
         .tempdir_in(parent)?;
     let source = directory.path().join("program.rs");
-    let deliverable = if options.format != Format::Executable {
-        fs::write(&source, emit_rust()?)?;
-        source
-    } else {
+    fs::write(&source, rust)?;
+    let deliverable = if options.format == Format::Executable {
         let executable = directory.path().join("program");
-        let linker = Linker::new(options)?;
-        let cached = linker.prelude(&prelude)?;
-        let rust = if let Some((_, slots)) = &cached {
-            native::linked_rust(&input, &options.input, options.language, Some(*slots))
-        } else {
-            prelude.extend(input);
-            native::rust(&prelude, &options.input, options.language)
-        };
-        fs::write(&source, rust)?;
-        let mut command = linker.command("kip_program", &source, &executable);
-        if let Some((library, _)) = cached {
-            extern_library(&mut command, "kip_prelude", &library);
-        }
-        linker.run(&mut command)?;
+        build_executable(&source, &executable)?;
         executable
+    } else {
+        source
     };
     fs::rename(deliverable, &output)?;
     Ok(())
 }
 
-struct Linker {
-    rustc: OsString,
-    sdk: Sdk,
-}
-
-impl Linker {
-    fn new(options: &Options) -> Result<Self> {
-        let rustc = std::env::var_os("KIPC_RUSTC").unwrap_or_else(|| {
-            let built = Path::new(env!("KIPC_BUILT_RUSTC"));
-            if built.is_file() {
-                built.as_os_str().to_owned()
-            } else {
-                "rustc".into()
-            }
-        });
-        let sdk = Sdk::locate(options, &rustc)?;
-        Ok(Self { rustc, sdk })
+fn build_executable(source: &Path, output: &Path) -> Result<()> {
+    let rustc = std::env::var_os("KIPC_RUSTC").unwrap_or_else(|| {
+        let built = Path::new(env!("KIPC_BUILT_RUSTC"));
+        if built.is_file() {
+            built.as_os_str().to_owned()
+        } else {
+            "rustc".into()
+        }
+    });
+    let status = Command::new(&rustc)
+        .args([
+            "--crate-name",
+            "kip_program",
+            "--edition=2024",
+            "-O",
+            "--target",
+            env!("KIPC_TARGET"),
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(output)
+        .status()
+        .map_err(|error| format!("could not start Rust code generator {rustc:?}: {error}"))?;
+    if !status.success() {
+        return Err(format!("native code generation failed ({status})").into());
     }
-
-    fn command(&self, crate_name: &str, source: &Path, output: &Path) -> Command {
-        let mut command = Command::new(&self.rustc);
-        command
-            .args([
-                "--crate-name",
-                crate_name,
-                "--edition=2024",
-                "-O",
-                "--target",
-                env!("KIPC_TARGET"),
-            ])
-            .arg(source)
-            .arg("-o")
-            .arg(output);
-        for directory in &self.sdk.dependencies {
-            let mut dependency = OsString::from("dependency=");
-            dependency.push(directory);
-            command.arg("-L").arg(dependency);
-        }
-        extern_library(&mut command, "kip", &self.sdk.library);
-        command
-    }
-
-    fn run(&self, command: &mut Command) -> Result<()> {
-        let status = command.status().map_err(|error| {
-            format!(
-                "could not start Rust code generator {:?}: {error}",
-                self.rustc
-            )
-        })?;
-        if !status.success() {
-            return Err(format!("native code generation failed ({status})").into());
-        }
-        Ok(())
-    }
-
-    fn prelude(&self, units: &[SourceStatement]) -> Result<Option<(PathBuf, usize)>> {
-        let Ok(cache) = sdk::cache_dir() else {
-            return Ok(None);
-        };
-        if units.is_empty() {
-            return Ok(None);
-        }
-        let (source, slots) = native::prelude_rust(units);
-        let version = Command::new(&self.rustc).arg("-vV").output()?;
-        if !version.status.success() {
-            return Err("could not identify the Rust compiler for the prelude".into());
-        }
-
-        let mut key = DefaultHasher::new();
-        "kipc-prelude-edition2024-opt2".hash(&mut key);
-        source.hash(&mut key);
-        version.stdout.hash(&mut key);
-        fs::read(&self.sdk.library)?.hash(&mut key);
-        let directory = cache.join(format!("prelude-{:016x}", key.finish()));
-        if fs::create_dir_all(&directory).is_err() {
-            return Ok(None);
-        }
-        let library = directory.join("libkip_prelude.rlib");
-        if library.is_file() {
-            return Ok(Some((library, slots)));
-        }
-
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(directory.join("build.lock"))?;
-        lock.lock()?;
-        // Another invocation may have populated the cache while waiting.
-        if !library.is_file() {
-            let staging = tempfile::tempdir_in(&directory)?;
-            let input = staging.path().join("prelude.rs");
-            let output = staging.path().join("libkip_prelude.rlib");
-            fs::write(&input, source)?;
-            self.run(
-                self.command("kip_prelude", &input, &output)
-                    .args(["--crate-type", "rlib"]),
-            )?;
-            fs::rename(output, &library)?;
-        }
-        Ok(Some((library, slots)))
-    }
-}
-
-fn extern_library(command: &mut Command, name: &str, library: &Path) {
-    let mut argument = OsString::from(format!("{name}="));
-    argument.push(library);
-    command.arg("--extern").arg(argument);
+    Ok(())
 }
