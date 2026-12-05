@@ -182,6 +182,7 @@ fn build_executable(source: &Path, output: &Path) -> Result<()> {
             "kip_program",
             "--edition=2024",
             "-O",
+            "-Ccodegen-units=4",
             "--target",
             env!("KIPC_TARGET"),
         ])
