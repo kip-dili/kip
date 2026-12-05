@@ -137,7 +137,7 @@ fn compile(options: &Options) -> Result<()> {
     let input = engine.prepare_file(&options.input)?;
     engine.check_statements(&input)?;
     let rust = if options.format == Format::TypedRust {
-        standalone::rust(&prelude, &input)?
+        standalone::rust(&prelude, &input, &options.input, options.language)?
     } else {
         let prelude_count = prelude.len();
         prelude.extend(input);

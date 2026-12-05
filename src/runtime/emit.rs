@@ -100,6 +100,11 @@ fn embedded_module(output: &mut String, name: &str, source: &str) {
 
 fn letter_table(output: &mut String) {
     output.push_str("\nmod unicode {\nconst LETTERS: &[(u32, u32)] = &[\n");
+    letter_ranges(output);
+    output.push_str("\n];\npub(super) fn is_letter(ch: char) -> bool {\n let point = ch as u32;\n LETTERS.get(LETTERS.partition_point(|&(_, end)| end < point)).is_some_and(|&(start, _)| start <= point)\n}\n}\n");
+}
+
+pub(crate) fn letter_ranges(output: &mut String) {
     let mut start = None;
     for point in 0..=0x11_0000 {
         if char::from_u32(point).is_some_and(crate::lexer::is_letter) {
@@ -108,7 +113,6 @@ fn letter_table(output: &mut String) {
             writeln!(output, "({first}, {}),", point - 1).unwrap();
         }
     }
-    output.push_str("\n];\npub(super) fn is_letter(ch: char) -> bool {\n let point = ch as u32;\n LETTERS.get(LETTERS.partition_point(|&(_, end)| end < point)).is_some_and(|&(start, _)| start <= point)\n}\n}\n");
 }
 
 fn entry_point(output: &mut String, entry: &Path, language: Language) {

@@ -1,5 +1,35 @@
-use std::path::Path;
 use std::rc::Rc;
+
+pub struct Callable<A, B> {
+    name: &'static str,
+    function: Rc<dyn Fn(&str, A) -> B>,
+}
+
+impl<A, B> Callable<A, B> {
+    pub fn new(name: &'static str, function: impl Fn(&str, A) -> B + 'static) -> Self {
+        Self {
+            name,
+            function: Rc::new(function),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn invoke(&self, source: &str, argument: A) -> B {
+        (self.function)(source, argument)
+    }
+}
+
+impl<A, B> Clone for Callable<A, B> {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name,
+            function: Rc::clone(&self.function),
+        }
+    }
+}
 
 /// An immutable list whose nodes share their tails.
 pub struct List<T>(Option<Rc<ListNode<T>>>);
@@ -62,7 +92,12 @@ impl<T: Clone> List<T> {
     }
 
     pub fn filter(&self, mut predicate: impl FnMut(&T) -> bool) -> Self {
-        Self::from_vec(self.iter().filter(|item| predicate(item)).cloned().collect())
+        Self::from_vec(
+            self.iter()
+                .filter(|item| predicate(item))
+                .cloned()
+                .collect(),
+        )
     }
 }
 
@@ -83,19 +118,4 @@ impl<T> Drop for List<T> {
             next = node.tail.0.take();
         }
     }
-}
-
-pub fn read_text(source: &str, filename: &str) -> Option<Rc<str>> {
-    let path = Path::new(filename);
-    if path.is_absolute() {
-        return std::fs::read_to_string(path).ok().map(Rc::from);
-    }
-
-    Path::new(source)
-        .parent()
-        .into_iter()
-        .flat_map(Path::ancestors)
-        .find_map(|directory| std::fs::read_to_string(directory.join(path)).ok())
-        .or_else(|| std::fs::read_to_string(path).ok())
-        .map(Rc::from)
 }

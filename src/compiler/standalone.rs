@@ -1,25 +1,36 @@
 //! Emit typed Rust for the subset whose Kip operations can be lowered directly.
 mod certify;
+mod dispatch;
 mod emit;
+mod primitive;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::path::Path;
 
-use crate::ast::{Identifier, PrimitiveType, Statement, TypeKind};
-use crate::engine::{BUILTIN_ROOT, SourceStatement};
-use crate::runtime::emit::Specializations;
+use crate::ast::{Identifier, PrimitiveType, Statement, Type, TypeKind};
+use crate::engine::{BUILTIN_ROOT, Language, SourceStatement};
+use crate::runtime::emit::{Specializations, letter_ranges};
 use crate::typecheck::{Checked, Checker, ResolvedCall};
 
 use certify::ScalarResult;
+use dispatch::Catalog;
 
 use super::Result;
 
-pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<String> {
+pub(super) fn rust(
+    prelude: &[SourceStatement],
+    input: &[SourceStatement],
+    entry: &Path,
+    language: Language,
+) -> Result<String> {
     let units: Vec<_> = prelude.iter().chain(input).collect();
     let checked = elaborate(prelude, input)?;
     let mut compiler = Emitter::new(&units, &checked, true)?;
 
     let mut main = String::from("fn main() {\n");
+    let mut sources = HashMap::new();
+    let mut source_declarations = String::new();
     for (id, unit) in units.iter().enumerate() {
         let (expression, initialize) = match &unit.statement {
             Statement::Expression(expression) => (expression, false),
@@ -33,8 +44,31 @@ pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Re
                 .to_str()
                 .ok_or("typed Rust requires UTF-8 source paths")?
         };
-        let value = compiler.expression(expression, &HashMap::new())?;
+        compiler.scope = id;
         writeln!(main, "let source_file = {file:?};").unwrap();
+        let source = sources.entry(unit.path.as_ref()).or_insert_with(|| {
+            writeln!(
+                source_declarations,
+                "const SOURCE_{id}: (&str, &str) = ({:?}, {:?});",
+                unit.path.to_string_lossy(),
+                &unit.source,
+            )
+            .unwrap();
+            id
+        });
+        writeln!(
+            main,
+            "CURRENT_SOURCE.with(|source| source.set((SOURCE_{source}, {id})));"
+        )
+        .unwrap();
+        if let Some(error) = compiler.unconditional_lookup_error(expression) {
+            writeln!(main, "{error};").unwrap();
+            break;
+        }
+        if initialize && compiler.generalized_empty(id).is_some() {
+            continue;
+        }
+        let value = compiler.expression(expression, &HashMap::new())?;
         if initialize {
             compiler.pending.insert(id);
             writeln!(
@@ -55,8 +89,31 @@ pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Re
     output.push_str(include_str!("standalone/integer.rs"));
     output.push_str("\n}\nuse integer::Integer;\nmod support {\n");
     output.push_str(include_str!("standalone/support.rs"));
-    output.push_str("\n}\nuse support::{List, read_text};\n");
-    compiler.emit_pending(&mut output)?;
+    output.push_str("\n}\nuse support::{Callable, List};\nmod primitive_support {\n");
+    output.push_str(include_str!("standalone/primitive_support.rs"));
+    output.push_str("\n}\nuse primitive_support::{Dictionary, KipKey, Set};\n");
+    output.push_str(
+        "impl<A, B> KipKey for Callable<A, B> {\n\
+                     fn kip_key(&self) -> String { primitive_support::function_key(self.name()) }\n\
+                     }\n",
+    );
+    writeln!(output, "const ENTRY: &str = {:?};", entry.to_string_lossy()).unwrap();
+    writeln!(
+        output,
+        "const ENGLISH: bool = {};",
+        language == Language::English
+    )
+    .unwrap();
+    output.push_str(include_str!("standalone/diagnostics.rs"));
+    output.push_str(&source_declarations);
+    let mut declarations = String::new();
+    compiler.emit_pending(&mut declarations)?;
+    if compiler.uses_letter_ranges {
+        output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
+        letter_ranges(&mut output);
+        output.push_str("];\n");
+    }
+    output.push_str(&declarations);
     output.push_str(&main);
     Ok(output)
 }
@@ -141,11 +198,16 @@ struct Emitter<'a> {
     units: &'a [&'a SourceStatement],
     checked: &'a [Checked],
     calls: HashMap<usize, &'a ResolvedCall>,
+    catalog: Option<Catalog<'a>>,
+    scope: usize,
+    function_generics: BTreeMap<Identifier, String>,
+    parameter_types: HashMap<String, Type>,
     types: HashMap<Identifier, usize>,
     constructors: HashMap<Identifier, (usize, usize)>,
     values: HashMap<Identifier, usize>,
     pending: BTreeSet<usize>,
     emitted: BTreeSet<usize>,
+    uses_letter_ranges: bool,
     next_local: usize,
 }
 
@@ -153,7 +215,7 @@ impl<'a> Emitter<'a> {
     fn new(
         units: &'a [&'a SourceStatement],
         checked: &'a [Checked],
-        strict_values: bool,
+        standalone: bool,
     ) -> Result<Self> {
         let mut emitter = Self {
             units,
@@ -163,30 +225,37 @@ impl<'a> Emitter<'a> {
                 .flat_map(|unit| &unit.calls)
                 .map(|call| (call.site, call))
                 .collect(),
+            catalog: standalone.then(|| Catalog::new(units)),
+            scope: 0,
+            function_generics: BTreeMap::new(),
+            parameter_types: HashMap::new(),
             types: HashMap::new(),
             constructors: HashMap::new(),
             values: HashMap::new(),
             pending: BTreeSet::new(),
             emitted: BTreeSet::new(),
+            uses_letter_ranges: false,
             next_local: 0,
         };
         for (id, unit) in units.iter().enumerate() {
-            if let Statement::Type {
-                name, constructors, ..
-            } = &unit.statement
-            {
-                emitter.types.insert(name.identifier.clone(), id);
-                for (variant, constructor) in constructors.iter().enumerate() {
-                    emitter
-                        .constructors
-                        .insert(constructor.name.identifier.clone(), (id, variant));
+            match &unit.statement {
+                Statement::Type {
+                    name, constructors, ..
+                } => {
+                    emitter.types.insert(name.identifier.clone(), id);
+                    for (variant, constructor) in constructors.iter().enumerate() {
+                        emitter
+                            .constructors
+                            .insert(constructor.name.identifier.clone(), (id, variant));
+                    }
                 }
+                Statement::PrimitiveType { name, .. } => {
+                    emitter.types.insert(name.identifier.clone(), id);
+                }
+                _ => {}
             }
-            if let Statement::Value { name, .. } = &unit.statement
-                && emitter.values.insert(name.identifier.clone(), id).is_some()
-                && strict_values
-            {
-                return Err(unsupported(format!("redefined value {}", name.identifier)));
+            if let Statement::Value { name, .. } = &unit.statement {
+                emitter.values.insert(name.identifier.clone(), id);
             }
         }
         Ok(emitter)
@@ -195,6 +264,9 @@ impl<'a> Emitter<'a> {
     fn emit_pending(&mut self, output: &mut String) -> Result<()> {
         while let Some(id) = self.pending.pop_first() {
             if self.emitted.insert(id) {
+                self.scope = id;
+                self.function_generics.clear();
+                self.parameter_types.clear();
                 output.push_str(&self.definition(id)?);
             }
         }

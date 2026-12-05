@@ -862,13 +862,74 @@ fn arrange_call(
     order: &mut [usize],
     constructor: bool,
 ) -> Option<u32> {
-    arrange_arguments(types, arguments, order).or_else(|| {
+    arrange_with(
+        types,
+        arguments,
+        order,
+        constructor,
+        |ty| ty.annotation.case,
+        |argument| (argument.cases, argument.flexible),
+        |_, ty, _, argument| value_matches(ty, &argument.value),
+    )
+}
+
+/// Score an application using source cases and a caller-provided runtime shape
+/// match. The order contains supplied argument indices in matched domain order.
+/// As at runtime, omitted domains in a partial application have no slot.
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
+pub(crate) fn probe_argument_order(
+    domains: &[&Type],
+    expressions: &[Expression],
+    is_local: impl Fn(&Identifier) -> bool,
+    constructor: bool,
+    compatible: impl Fn(usize, usize) -> bool,
+) -> Option<(u32, Vec<usize>)> {
+    let arguments = ArgumentBuffer::collect(expressions.iter().map(|expression| {
+        let flexible = match expression.kind {
+            ExpressionKind::Apply { .. } => true,
+            ExpressionKind::Reference { .. } => reference_names(expression).iter().any(&is_local),
+            _ => false,
+        };
+        (ArgumentCases::from_expression(expression), flexible)
+    }));
+    let mut order = vec![0; arguments.len()];
+    let score = arrange_with(
+        domains,
+        &arguments,
+        &mut order,
+        constructor,
+        |ty| ty.annotation.case,
+        |argument| *argument,
+        |domain, _, argument, _| compatible(domain, argument),
+    )?;
+    Some((score, order))
+}
+
+fn arrange_with<D, A>(
+    domains: &[D],
+    arguments: &[A],
+    order: &mut [usize],
+    constructor: bool,
+    domain_case: impl Fn(&D) -> Case,
+    argument_meta: impl Fn(&A) -> (ArgumentCases, bool),
+    compatible: impl Fn(usize, &D, usize, &A) -> bool,
+) -> Option<u32> {
+    arrange_arguments(
+        domains,
+        arguments,
+        order,
+        domain_case,
+        argument_meta,
+        &compatible,
+    )
+    .or_else(|| {
         if constructor
-            && types.len() == arguments.len()
-            && types
+            && domains.len() == arguments.len()
+            && domains
                 .iter()
                 .zip(arguments)
-                .all(|(ty, argument)| value_matches(ty, &argument.value))
+                .enumerate()
+                .all(|(index, (domain, argument))| compatible(index, domain, index, argument))
         {
             for (index, slot) in order.iter_mut().enumerate() {
                 *slot = index;
@@ -880,7 +941,14 @@ fn arrange_call(
     })
 }
 
-fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]) -> Option<u32> {
+fn arrange_arguments<D, A>(
+    domains: &[D],
+    arguments: &[A],
+    order: &mut [usize],
+    domain_case: impl Fn(&D) -> Case,
+    argument_meta: impl Fn(&A) -> (ArgumentCases, bool),
+    compatible: impl Fn(usize, &D, usize, &A) -> bool,
+) -> Option<u32> {
     let mut inline_available = [true; 8];
     let mut heap_available;
     let available = if arguments.len() <= inline_available.len() {
@@ -894,26 +962,28 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
         arguments
             .iter()
             .zip(available)
-            .position(|(argument, &unused)| unused && argument.cases.primary == case)
+            .position(|(argument, &unused)| unused && argument_meta(argument).0.primary == case)
     };
-    if types.len() == arguments.len() {
+    if domains.len() == arguments.len() {
         let mut score = 0;
-        let matched = types.iter().zip(order.iter_mut()).all(|(ty, slot)| {
-            let case = ty.annotation.case;
-            let Some(index) =
-                find_primary(case, available).or_else(|| find_primary(Case::Nominative, available))
-            else {
-                return false;
-            };
-            let argument = &arguments[index];
-            if !value_matches(ty, &argument.value) {
-                return false;
-            }
-            score += u32::from(argument.cases.primary != case);
-            *slot = index;
-            available[index] = false;
-            true
-        });
+        let matched = domains.iter().enumerate().zip(order.iter_mut()).all(
+            |((domain_index, domain), slot)| {
+                let case = domain_case(domain);
+                let Some(index) = find_primary(case, available)
+                    .or_else(|| find_primary(Case::Nominative, available))
+                else {
+                    return false;
+                };
+                let argument = &arguments[index];
+                if !compatible(domain_index, domain, index, argument) {
+                    return false;
+                }
+                score += u32::from(argument_meta(argument).0.primary != case);
+                *slot = index;
+                available[index] = false;
+                true
+            },
+        );
         if matched {
             return Some(score);
         }
@@ -922,7 +992,8 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
     available.fill(true);
     let mut matched = 0;
     let mut score = 0;
-    for ty in types {
+    for (domain_index, domain) in domains.iter().enumerate() {
+        let case = domain_case(domain);
         let Some((index, priority)) = available
             .iter()
             .enumerate()
@@ -931,23 +1002,23 @@ fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]
                     return None;
                 }
                 let argument = &arguments[index];
-                if !value_matches(ty, &argument.value) {
+                if !compatible(domain_index, domain, index, argument) {
                     return None;
                 }
-                let case = ty.annotation.case;
-                let priority = if argument.cases.primary == case {
+                let (cases, flexible) = argument_meta(argument);
+                let priority = if cases.primary == case {
                     0
-                } else if argument.cases.contains(case) {
+                } else if cases.contains(case) {
                     2
-                } else if argument.cases.contains(Case::Nominative)
+                } else if cases.contains(Case::Nominative)
                     || matches!(
-                        (case, argument.cases.primary),
+                        (case, cases.primary),
                         (Case::Possessive, Case::Accusative) | (Case::Accusative, Case::Possessive)
                     )
                 {
                     3
-                } else if argument.flexible
-                    && !(case == Case::Instrumental && argument.cases.primary == Case::Genitive)
+                } else if flexible
+                    && !(case == Case::Instrumental && cases.primary == Case::Genitive)
                 {
                     4
                 } else {
