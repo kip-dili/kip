@@ -13,7 +13,6 @@ import tempfile
 import time
 
 
-RUST_EMISSION = {"standalone": "--emit=standalone-rust", "typed": "--emit=typed-rust"}
 GENERAL_RUNTIME_MARKERS = {
     "embedded runtime or AST module": re.compile(
         rb"(?m)^[ \t]*(?:pub(?:\([^\n)]*\))?\s+)?mod[ \t]+(?:runtime|ast)\s*[;{]"
@@ -124,8 +123,8 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
         command = [args.compiler, *args.compiler_flag]
         phase = "link"
         emitted = artifact
-        if mode in RUST_EMISSION:
-            command.append(RUST_EMISSION[mode])
+        if mode == "rust":
+            command.append("--emit=rust")
             phase = "emit"
             emitted = build_dir / "program.rs"
         process = execute(
@@ -149,13 +148,12 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
             raise RuntimeError(
                 f"Compiler exited {process.returncode}: {process.stderr.decode(errors='replace').strip()}"
             )
-        if mode == "typed":
+        if mode == "rust":
             started = time.perf_counter()
             try:
                 report["source_bytes"] = require_typed_source(emitted)
             finally:
                 timings["source-audit"] = time.perf_counter() - started
-        if mode in RUST_EMISSION:
             # This directory holds only the generated source before invoking rustc.
             rust_env = {
                 name: value for name, value in environment.items()
@@ -251,9 +249,9 @@ def main():
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument(
         "--mode",
-        choices=["executable", "standalone", "typed", "both", "linked"],
+        choices=["executable", "rust", "both"],
         default="executable",
-        help="typed audits explicit typed Rust emission with bare rustc",
+        help="rust audits the generated source and builds it with bare rustc",
     )
     parser.add_argument("--rustc", help="Rust compiler override")
     parser.add_argument("--jobs", type=int, default=4)
@@ -267,10 +265,10 @@ def main():
     args.root = args.root.resolve()
     args.interpreter = args.interpreter.resolve()
     args.compiler = args.compiler.resolve()
-    mode = "executable" if args.mode == "linked" else args.mode
-    modes = ("executable", "standalone") if mode == "both" else (mode,)
+    mode = args.mode
+    modes = ("executable", "rust") if mode == "both" else (mode,)
     override_rustc = args.rustc is not None
-    if override_rustc or any(mode in RUST_EMISSION for mode in modes):
+    if override_rustc or "rust" in modes:
         requested = args.rustc or os.environ.get("KIPC_RUSTC", "rustc")
         rustc = shutil.which(requested)
         if rustc is None:

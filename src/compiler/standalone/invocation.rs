@@ -1,7 +1,5 @@
 //! Compile one invocation outcome from runtime-observable argument shapes.
 
-use std::cell::Cell;
-
 use crate::runtime::{ArgumentSyntax, probe_argument_syntax_order};
 
 use super::dispatch::{Catalog, DefinitionId, DefinitionKind};
@@ -68,23 +66,4 @@ pub(super) fn plan(
             candidates: partial,
         },
     }
-}
-
-/// An unobserved compatibility only prevents a direct decision when it is
-/// consulted by the scorer. For example, a prior score-zero call can make the
-/// shapes of the later candidates irrelevant.
-pub(super) fn plan_known(
-    catalog: &Catalog<'_>,
-    candidates: &[DefinitionId],
-    supplied: &[ArgumentSyntax],
-    compatible: impl Fn(DefinitionId, usize, usize) -> Option<bool>,
-) -> Option<Leaf> {
-    let unknown = Cell::new(false);
-    let leaf = plan(catalog, candidates, supplied, |id, domain, argument| {
-        compatible(id, domain, argument).unwrap_or_else(|| {
-            unknown.set(true);
-            false
-        })
-    });
-    (!unknown.get()).then_some(leaf)
 }

@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::integer::Integer;
-use crate::support::List;
 
 pub fn read_line() -> io::Result<Rc<str>> {
     let mut line = String::new();
@@ -51,16 +50,14 @@ fn relative_path(source: Option<&Path>, filename: &str) -> PathBuf {
         .join(filename)
 }
 
-pub fn arguments(entry: &Path) -> List<Rc<str>> {
-    List::from_vec(
-        std::iter::once(Rc::from(entry.to_string_lossy().as_ref()))
-            .chain(
-                std::env::args_os()
-                    .skip(1)
-                    .map(|argument| Rc::from(argument.to_string_lossy().as_ref())),
-            )
-            .collect(),
-    )
+pub fn arguments(entry: &Path) -> Vec<Rc<str>> {
+    std::iter::once(Rc::from(entry.to_string_lossy().as_ref()))
+        .chain(
+            std::env::args_os()
+                .skip(1)
+                .map(|argument| Rc::from(argument.to_string_lossy().as_ref())),
+        )
+        .collect()
 }
 
 pub fn read_environment(key: &str) -> Option<Rc<str>> {
@@ -274,24 +271,6 @@ impl<K: KipKey, V: KipKey> KipKey for (K, V) {
     }
 }
 
-impl<T: KipKey> KipKey for List<T> {
-    fn kip_key(&self) -> String {
-        let mut key = String::new();
-        let mut rest = self;
-        let mut length = 0;
-        while let Some((element, tail)) = rest.split_first() {
-            key.push_str("App eki [");
-            key.push_str(&element.kip_key());
-            key.push(',');
-            length += 1;
-            rest = tail;
-        }
-        key.push_str("Var boş []");
-        key.extend(std::iter::repeat_n(']', length));
-        key
-    }
-}
-
 pub fn constructor_key(name: &str, fields: impl IntoIterator<Item = String>) -> String {
     let fields: Vec<_> = fields.into_iter().collect();
     let kind = if fields.is_empty() { "Var" } else { "App" };
@@ -348,8 +327,8 @@ impl<T: Clone> Set<T> {
         self
     }
 
-    pub fn to_list(&self) -> List<T> {
-        List::from_vec(self.0.values().cloned().collect())
+    pub fn to_list(&self) -> Vec<T> {
+        self.0.values().cloned().collect()
     }
 }
 
@@ -425,13 +404,11 @@ impl<K: Clone, V: Clone> Dictionary<K, V> {
         self
     }
 
-    pub fn to_list(&self) -> List<(K, V)> {
-        List::from_vec(
-            self.0
-                .iter()
-                .map(|entry| (entry.key.clone(), entry.value.clone()))
-                .collect(),
-        )
+    pub fn to_list(&self) -> Vec<(K, V)> {
+        self.0
+            .iter()
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
     }
 }
 

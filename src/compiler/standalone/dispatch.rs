@@ -28,9 +28,6 @@ pub(super) struct Definition<'a> {
     pub(super) name: &'a Identifier,
     pub(super) kind: DefinitionKind,
     pub(super) domains: Vec<&'a Type>,
-    pub(super) result: Option<&'a Type>,
-    pub(super) owner: Option<&'a Identifier>,
-    pub(super) effect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,41 +69,26 @@ impl<'a> Catalog<'a> {
             };
             match &source.statement {
                 Statement::Function {
-                    name,
-                    parameters,
-                    result,
-                    infinitive,
-                    ..
+                    name, parameters, ..
                 } => register(
                     id,
                     Definition {
                         name: &name.identifier,
                         kind: DefinitionKind::Function,
                         domains: parameters.iter().map(|parameter| &parameter.ty).collect(),
-                        result: result.as_ref(),
-                        owner: None,
-                        effect: *infinitive,
                     },
                 ),
                 Statement::PrimitiveFunction {
-                    name,
-                    parameters,
-                    result,
-                    infinitive,
+                    name, parameters, ..
                 } => register(
                     id,
                     Definition {
                         name: &name.identifier,
                         kind: DefinitionKind::Primitive,
                         domains: parameters.iter().map(|parameter| &parameter.ty).collect(),
-                        result: Some(result),
-                        owner: None,
-                        effect: *infinitive,
                     },
                 ),
-                Statement::Type {
-                    name, constructors, ..
-                } => {
+                Statement::Type { constructors, .. } => {
                     for (index, constructor) in constructors.iter().enumerate() {
                         register(
                             DefinitionId {
@@ -117,9 +99,6 @@ impl<'a> Catalog<'a> {
                                 name: &constructor.name.identifier,
                                 kind: DefinitionKind::Constructor,
                                 domains: constructor.fields.iter().collect(),
-                                result: None,
-                                owner: Some(&name.identifier),
-                                effect: false,
                             },
                         );
                     }

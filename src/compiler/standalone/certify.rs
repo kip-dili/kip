@@ -376,7 +376,7 @@ impl<'a> Proof<'a> {
     }
 }
 
-fn scalar_type(ty: &Type) -> Option<ScalarResult> {
+pub(super) fn scalar_type(ty: &Type) -> Option<ScalarResult> {
     match &ty.kind {
         TypeKind::Primitive(PrimitiveType::Integer) => Some(Integer),
         TypeKind::Named(name) if plain(name, "doğruluk") => Some(Boolean),
@@ -392,7 +392,7 @@ fn scalar_term(ty: &Term) -> Option<ScalarResult> {
     }
 }
 
-fn truth(name: &Identifier) -> Option<bool> {
+pub(super) fn truth(name: &Identifier) -> Option<bool> {
     match (name.qualifiers.as_slice(), name.name.as_ref()) {
         ([], "doğru") => Some(true),
         ([], "yanlış") => Some(false),

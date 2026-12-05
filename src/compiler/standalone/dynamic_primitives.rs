@@ -60,11 +60,13 @@ pub(super) fn body(
         )
         .unwrap();
     }
-    writeln!(
-        output,
-        "_ => fail_invalid_primitive(site, {spelling:?}),\n}}"
-    )
-    .unwrap();
+    if !overloads
+        .iter()
+        .any(|(shapes, _)| shapes.iter().all(|shape| shape.variant().is_none()))
+    {
+        writeln!(output, "_ => fail_invalid_primitive(site, {spelling:?}),").unwrap();
+    }
+    output.push_str("}\n");
     Ok(output)
 }
 
@@ -147,7 +149,7 @@ impl Output {
                 format!("{}({values})", constructors.optional)
             }
             Self::List(kind) => {
-                let values = format!("({value}).iter().cloned()");
+                let values = format!("({value}).into_iter()");
                 let values = match kind.variant() {
                     Some(variant) => format!("{values}.map(Datum::{variant})"),
                     None => values,
@@ -155,7 +157,7 @@ impl Output {
                 format!("{}({values}.collect())", constructors.list)
             }
             Self::ListOfPairs => format!(
-                "{}(({value}).iter().cloned().map(|(key, value)| {}(key, value)).collect())",
+                "{}(({value}).into_iter().map(|(key, value)| {}(key, value)).collect())",
                 constructors.list, constructors.pair,
             ),
         }

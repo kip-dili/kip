@@ -404,7 +404,7 @@ def check(case, args, scratch, environment):
         return
     compiler_args = argparse.Namespace(**vars(args), compiler_flag=flags)
     result = verify_native(
-        args.mode, compiler_args, work, case.entry, environment, b"", case.argv, expected, interpreted,
+        "rust", compiler_args, work, case.entry, environment, b"", case.argv, expected, interpreted,
         file_effects(interpreted, before),
     )
     if result["status"] == "failed":
@@ -415,7 +415,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interpreter", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, help="omit to verify only the interpreter expectations")
-    parser.add_argument("--mode", choices=["typed", "standalone"], default="typed")
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()

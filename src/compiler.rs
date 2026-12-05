@@ -11,18 +11,16 @@ use crate::engine::{Engine, Error, Language};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust|standalone-rust|typed-rust|direct-rust] [--lang tr|en] FILE\n\
+const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust] [--lang tr|en] FILE\n\
      Compile a Kip module to an x86-64 Linux executable.\n\
-     --emit=rust, --emit=standalone-rust, and --emit=typed-rust write self-contained Rust. Omit -o for stdout.\n\
-     --emit=direct-rust selects the experimental direct specialization backend.\n\
+     --emit=rust writes self-contained Rust. Omit -o for stdout.\n\
      KIPC_RUSTC selects the Rust compiler used to build an executable.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Format {
     #[default]
     Executable,
-    StandaloneRust,
-    DirectRust,
+    Rust,
 }
 
 #[derive(Default)]
@@ -79,12 +77,8 @@ fn options() -> Result<Option<Options>> {
                     result.no_prelude = true;
                     continue;
                 }
-                Some("--emit=rust" | "--emit=standalone-rust" | "--emit=typed-rust") => {
-                    result.format = Format::StandaloneRust;
-                    continue;
-                }
-                Some("--emit=direct-rust") => {
-                    result.format = Format::DirectRust;
+                Some("--emit=rust") => {
+                    result.format = Format::Rust;
                     continue;
                 }
                 Some("-o" | "--output") => {
@@ -135,12 +129,8 @@ fn compile(options: &Options) -> Result<()> {
     };
     let input = engine.prepare_file(&options.input)?;
     engine.check_statements(&input)?;
-    let rust = if options.format == Format::DirectRust {
-        standalone::rust(&prelude, &input, &options.input, options.language)?
-    } else {
-        standalone::program_rust(&prelude, &input, &options.input, options.language)?
-    };
-    if options.format != Format::Executable && options.output.is_none() {
+    let rust = standalone::program_rust(&prelude, &input, &options.input, options.language)?;
+    if options.format == Format::Rust && options.output.is_none() {
         io::stdout().lock().write_all(rust.as_bytes())?;
         return Ok(());
     }

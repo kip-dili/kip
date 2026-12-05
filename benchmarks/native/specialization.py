@@ -203,7 +203,7 @@ def verify_case(case, args, scratch, environment):
     emitted = build_dir / "program.rs"
     artifact = build_dir / "program"
     before = snapshot(native)
-    build([args.compiler, "--emit=standalone-rust", "-o", emitted, case.entry], native, environment)
+    build([args.compiler, "--emit=rust", "-o", emitted, case.entry], native, environment)
     if file_effects(native, before):
         raise RuntimeError("Emission changed the fixture files")
     with emitted.open("rb") as source:

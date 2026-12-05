@@ -228,8 +228,8 @@ for source-relative file operations. Add import directories with `-I DIR`,
 skip the automatic prelude with `--no-prelude`, or select diagnostic
 language with `--lang tr|en`.
 
-`--emit=rust`, `--emit=standalone-rust`, and `--emit=typed-rust` write the
-same Rust source that `kipc` uses to build executables. Imports and type
+`--emit=rust` writes the same Rust source that `kipc` uses to build
+executables. Imports and type
 checking run before emission. The generated source uses the Rust standard
 library and contains program-specific types, functions, and overload branches.
 
@@ -243,15 +243,11 @@ rustc --edition=2024 -O dpll.rs -o dpll
 ./dpll
 ```
 
-Use `--emit=direct-rust` to benchmark the experimental direct backend
-on programs it supports, including the DPLL solver.
-
 `KIPC_RUSTC` selects the Rust compiler for executable builds. By default
 `kipc` uses the toolchain that built it, or `rustc` on `PATH`.
 
 ```bash
-python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc
-python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc --mode standalone
+python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc --mode both
 python3 benchmarks/native/specialization.py --interpreter target/release/kip --compiler target/release/kipc
 python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
 python3 benchmarks/native/standalone.py --kipc target/release/kipc --warm-compiles 3

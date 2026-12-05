@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 import time
 
+from standalone import rust_emission_flag
+
 ROOT = (Path(__file__).resolve().parent / "../..").resolve()
 TAIL_FIXTURE = Path("tests/succeed/tco-tail-recursion.kip")
 LIST_SOURCE = """\
@@ -107,7 +109,7 @@ def compile(workload, compiler, rustc, cwd, env, role):
     executable = cwd / "program"
     source.write_text(workload.source, encoding="utf-8")
     emit_time = build(
-        [compiler, "--emit=standalone-rust", "-o", rust_source, source],
+        [compiler, rust_emission_flag(compiler), "-o", rust_source, source],
         cwd,
         env,
         f"{workload.name}, {role} kipc",
@@ -132,7 +134,7 @@ def warm(compiler, cwd, env):
     # Populate the frontend cache before recording emission time.
     source = cwd / "warmup.kip"
     source.write_text("(5'le 2'nin toplamını) yaz.\n", encoding="utf-8")
-    build([compiler, "--emit=standalone-rust", "-o", cwd / "warmup.rs", source], cwd, env, "warmup")
+    build([compiler, rust_emission_flag(compiler), "-o", cwd / "warmup.rs", source], cwd, env, "warmup")
 
 
 def verify_and_time(args, scratch, rustc):

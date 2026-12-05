@@ -37,7 +37,7 @@ pub(in crate::compiler) fn rust(
 ) -> Result<String> {
     let units: Vec<_> = prelude.iter().chain(input).collect();
     let (scalars, scalar_units) = super::elaborate(prelude, input)
-        .and_then(|checked| super::certified_scalars(&units, &checked))
+        .map(|checked| super::scalar_codegen::generate(&units, &checked))
         .unwrap_or_default();
     let last_declaration = units
         .iter()
@@ -693,7 +693,7 @@ impl Compiler<'_> {
             }
             PatternKind::Literal(value) => {
                 let (variant, _) = dynamic_values::primitive_layout(value.primitive_type());
-                let value = super::emit::literal(value);
+                let value = super::literal(value);
                 tests.push(format!(
                     "matches!({subject}, Datum::{variant}(actual) if *actual == {value})"
                 ));

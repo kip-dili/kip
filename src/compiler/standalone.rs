@@ -1,4 +1,4 @@
-//! Emit typed Rust for the subset whose Kip operations can be lowered directly.
+//! Emit standalone Rust from a checked Kip program.
 mod certify;
 mod decision;
 mod dispatch;
@@ -6,129 +6,21 @@ mod dynamic;
 mod dynamic_lookup;
 mod dynamic_primitives;
 mod dynamic_values;
-mod emit;
-mod families;
 mod invocation;
-mod nominal_joins;
 mod primitive;
-mod scalar_joins;
-mod shapes;
+mod scalar_codegen;
 mod static_calls;
-mod tail_groups;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::ast::{Identifier, Statement, Type};
-use crate::engine::{BUILTIN_ROOT, Language, SourceStatement};
-use crate::runtime::emit::letter_ranges;
-use crate::typecheck::{Checked, Checker, ResolvedCall};
-
-use certify::ScalarResult;
-use dispatch::Catalog;
-use families::CapturedFamily;
-use nominal_joins::NominalJoin;
-use scalar_joins::ScalarJoin;
-use shapes::Shape;
-use tail_groups::TailGroups;
+use crate::ast::Literal;
+use crate::engine::{Language, SourceStatement};
+use crate::typecheck::{Checked, Checker};
 
 use super::Result;
 
 pub(super) use dynamic::rust as program_rust;
-
-pub(super) fn rust(
-    prelude: &[SourceStatement],
-    input: &[SourceStatement],
-    entry: &Path,
-    language: Language,
-) -> Result<String> {
-    let units: Vec<_> = prelude.iter().chain(input).collect();
-    let checked = elaborate(prelude, input)?;
-    let mut compiler = Emitter::new(&units, &checked, true)?;
-
-    let mut main = String::from("fn main() {\n");
-    let mut sources = HashMap::new();
-    let mut source_declarations = String::new();
-    for (id, unit) in units.iter().enumerate() {
-        let (expression, initialize) = match &unit.statement {
-            Statement::Expression(expression) => (expression, false),
-            Statement::Value { value, .. } => (value, true),
-            _ => continue,
-        };
-        let file = if unit.path.starts_with(BUILTIN_ROOT) {
-            ""
-        } else {
-            unit.path
-                .to_str()
-                .ok_or("typed Rust requires UTF-8 source paths")?
-        };
-        compiler.scope = id;
-        writeln!(main, "let source_file = {file:?};").unwrap();
-        let source = sources.entry(unit.path.as_ref()).or_insert_with(|| {
-            writeln!(
-                source_declarations,
-                "const SOURCE_{id}: (&str, &str) = ({:?}, {:?});",
-                unit.path.to_string_lossy(),
-                &unit.source,
-            )
-            .unwrap();
-            id
-        });
-        writeln!(
-            main,
-            "CURRENT_SOURCE.with(|source| source.set((SOURCE_{source}, {id})));"
-        )
-        .unwrap();
-        if let Some(error) = compiler.unconditional_lookup_error(expression) {
-            writeln!(main, "{error};").unwrap();
-            break;
-        }
-        if initialize {
-            let shape = compiler.observed_shape(expression, &HashMap::new());
-            compiler.value_shapes.insert(id, shape);
-            if let Some(layout) = compiler.join_layout_of(expression, &HashMap::new()) {
-                compiler.value_joins.insert(id, layout);
-            }
-        }
-        if initialize && compiler.generalized_value(id) {
-            compiler.replayable_values.insert(id);
-            continue;
-        }
-        if !initialize && compiler.discarded_capture(expression) {
-            continue;
-        }
-        let value = if let Some(family) = compiler.captured_families.get(&id).cloned() {
-            compiler.capture_family(id, &family)?
-        } else {
-            compiler.expression(expression, &HashMap::new())?
-        };
-        if initialize {
-            compiler.pending.insert(id);
-            writeln!(
-                main,
-                "VALUE_{id}.with(|cell| assert!(cell.set({value}).is_ok()));"
-            )
-            .unwrap();
-        } else {
-            writeln!(main, "let _ = {value};").unwrap();
-        }
-    }
-    main.push_str("}\n");
-
-    let mut output = program_header(entry, language);
-    output.push_str(&source_declarations);
-    let mut declarations = String::new();
-    compiler.emit_pending(&mut declarations)?;
-    if compiler.uses_letter_ranges {
-        output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
-        letter_ranges(&mut output);
-        output.push_str("];\n");
-    }
-    output.push_str(&declarations);
-    output.push_str(&main);
-    Ok(output)
-}
 
 fn program_header(entry: &Path, language: Language) -> String {
     let mut output = String::from(
@@ -138,18 +30,9 @@ fn program_header(entry: &Path, language: Language) -> String {
     output.push_str(include_str!("standalone/integer.rs"));
     output.push_str("\n}\nuse integer::Integer;\nmod case_order {\n");
     output.push_str(include_str!("../case_order.rs"));
-    output.push_str("\n}\nmod homogeneous {\n");
-    output.push_str(include_str!("standalone/homogeneous.rs"));
-    output.push_str("\n}\nmod support {\n");
-    output.push_str(include_str!("standalone/support.rs"));
-    output.push_str("\n}\nuse support::{Callable, List};\nmod primitive_support {\n");
+    output.push_str("\n}\nmod primitive_support {\n");
     output.push_str(include_str!("standalone/primitive_support.rs"));
     output.push_str("\n}\nuse primitive_support::{Dictionary, KipKey, Set};\n");
-    output.push_str(
-        "impl<A, B> KipKey for Callable<A, B> {\n\
-                     fn kip_key(&self) -> String { primitive_support::function_key(self.name()) }\n\
-                     }\n",
-    );
     writeln!(output, "const ENTRY: &str = {:?};", entry.to_string_lossy()).unwrap();
     writeln!(
         output,
@@ -175,172 +58,15 @@ fn elaborate(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<V
     Ok(checked)
 }
 
-fn certified_scalars(
-    units: &[&SourceStatement],
-    checked: &[Checked],
-) -> Result<(String, BTreeSet<usize>)> {
-    let mut emitter = Emitter::new(units, checked, false)?;
-    let functions = certify::functions(units, checked, &emitter.calls);
-    let mut source = String::new();
-    if functions.is_empty() {
-        return Ok((source, BTreeSet::new()));
-    }
-    source.push_str("\nmod direct_scalar {\nuse super::{Datum, Integer};\n");
-    let mut built = BTreeSet::new();
-    for (unit, result) in functions {
-        let Statement::Function {
-            name, parameters, ..
-        } = &units[unit].statement
-        else {
-            unreachable!()
-        };
-        let arguments: Vec<_> = (0..parameters.len())
-            .map(|index| format!("arg{index}"))
-            .collect();
-        let pattern: Vec<_> = arguments
-            .iter()
-            .map(|arg| format!("Datum::Integer({arg})"))
-            .collect();
-        let function = emit::function_name(unit, &name.identifier);
-        let cloned = arguments
-            .iter()
-            .map(|arg| format!("{arg}.clone()"))
-            .collect::<Vec<_>>();
-        let convert = match result {
-            ScalarResult::Integer => "Datum::Integer",
-            ScalarResult::Boolean => "Datum::boolean",
-        };
-        writeln!(
-            source,
-            "pub(super) fn try_{unit}(args: &[Datum]) -> Option<Datum> {{\n\
-             let [{}] = args else {{ return None; }};\n\
-             Some({convert}({function}(\"\", {})))\n}}",
-            pattern.join(", "),
-            cloned.join(", "),
-        )
-        .unwrap();
-        built.insert(unit);
-        emitter.pending.insert(unit);
-    }
-    emitter.emit_pending(&mut source)?;
-    source.push_str("}\n");
-    Ok((source, built))
-}
-
-struct Emitter<'a> {
-    units: &'a [&'a SourceStatement],
-    checked: &'a [Checked],
-    calls: HashMap<usize, &'a ResolvedCall>,
-    catalog: Option<Catalog<'a>>,
-    scalar_joins: BTreeMap<usize, ScalarJoin>,
-    nominal_joins: BTreeMap<usize, NominalJoin>,
-    value_joins: HashMap<usize, emit::JoinLayout>,
-    captured_families: BTreeMap<usize, CapturedFamily<'a>>,
-    value_shapes: HashMap<usize, Shape>,
-    adapting: HashSet<usize>,
-    scope: usize,
-    tail_groups: TailGroups,
-    tail_arms: BTreeMap<usize, BTreeMap<usize, emit::TailArm>>,
-    function_generics: BTreeMap<Identifier, String>,
-    parameter_types: HashMap<String, Type>,
-    types: HashMap<Identifier, usize>,
-    constructors: HashMap<Identifier, (usize, usize)>,
-    values: HashMap<Identifier, usize>,
-    replayable_values: BTreeSet<usize>,
-    pending: BTreeSet<usize>,
-    emitted: BTreeSet<usize>,
-    uses_letter_ranges: bool,
-    next_local: usize,
-}
-
-impl<'a> Emitter<'a> {
-    fn new(
-        units: &'a [&'a SourceStatement],
-        checked: &'a [Checked],
-        standalone: bool,
-    ) -> Result<Self> {
-        let calls = checked
-            .iter()
-            .flat_map(|unit| &unit.calls)
-            .map(|call| (call.site, call))
-            .collect();
-        let tail_groups = if standalone {
-            TailGroups::build(units, checked, &calls)
-        } else {
-            TailGroups::default()
-        };
-        let catalog = standalone.then(|| Catalog::new(units));
-        let scalar_joins = catalog.as_ref().map_or_else(BTreeMap::new, |catalog| {
-            scalar_joins::analyze(units, catalog)
-        });
-        let nominal_joins = catalog.as_ref().map_or_else(BTreeMap::new, |catalog| {
-            nominal_joins::analyze(units, catalog)
-        });
-        let captured_families = catalog
-            .as_ref()
-            .map_or_else(BTreeMap::new, |catalog| families::analyze(units, catalog));
-        let mut emitter = Self {
-            units,
-            checked,
-            calls,
-            catalog,
-            scalar_joins,
-            nominal_joins,
-            value_joins: HashMap::new(),
-            captured_families,
-            value_shapes: HashMap::new(),
-            adapting: HashSet::new(),
-            scope: 0,
-            tail_groups,
-            tail_arms: BTreeMap::new(),
-            function_generics: BTreeMap::new(),
-            parameter_types: HashMap::new(),
-            types: HashMap::new(),
-            constructors: HashMap::new(),
-            values: HashMap::new(),
-            replayable_values: BTreeSet::new(),
-            pending: BTreeSet::new(),
-            emitted: BTreeSet::new(),
-            uses_letter_ranges: false,
-            next_local: 0,
-        };
-        for (id, unit) in units.iter().enumerate() {
-            match &unit.statement {
-                Statement::Type {
-                    name, constructors, ..
-                } => {
-                    emitter.types.insert(name.identifier.clone(), id);
-                    for (variant, constructor) in constructors.iter().enumerate() {
-                        emitter
-                            .constructors
-                            .insert(constructor.name.identifier.clone(), (id, variant));
-                    }
-                }
-                Statement::PrimitiveType { name, .. } => {
-                    emitter.types.insert(name.identifier.clone(), id);
-                }
-                _ => {}
-            }
-            if let Statement::Value { name, .. } = &unit.statement {
-                emitter.values.insert(name.identifier.clone(), id);
-            }
-        }
-        Ok(emitter)
-    }
-
-    fn emit_pending(&mut self, output: &mut String) -> Result<()> {
-        while let Some(id) = self.pending.pop_first() {
-            if self.emitted.insert(id) {
-                self.scope = id;
-                self.function_generics.clear();
-                self.parameter_types.clear();
-                output.push_str(&self.definition(id)?);
-            }
-        }
-        for (group, arms) in std::mem::take(&mut self.tail_arms) {
-            emit::tail_group(output, group, arms);
-        }
-        Ok(())
+fn literal(literal: &Literal) -> String {
+    match literal {
+        Literal::Integer(n) => n.to_string().parse::<i64>().map_or_else(
+            |_| format!("Integer::parse({:?}).unwrap()", n.to_string()),
+            |n| format!("Integer::from({n}i64)"),
+        ),
+        Literal::String(s) => format!("Rc::<str>::from({s:?})"),
+        Literal::Character(ch) => format!("{ch:?}"),
+        Literal::Float(f) => format!("f64::from_bits({})", f.to_bits()),
     }
 }
 

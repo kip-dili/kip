@@ -122,11 +122,11 @@ pub(super) fn primitive(
             format!("primitive_support::drop_chars(&{text}, &{count})")
         }
         ("satırlar", [text]) if is_string => format!(
-            "crate::support::List::from_vec({text}.split_terminator('\\n').map(std::rc::Rc::<str>::from).collect())"
+            "{text}.split_terminator('\\n').map(std::rc::Rc::<str>::from).collect::<Vec<_>>()"
         ),
-        ("kelimeler", [text]) if is_string => format!(
-            "crate::support::List::from_vec({text}.split_whitespace().map(std::rc::Rc::<str>::from).collect())"
-        ),
+        ("kelimeler", [text]) if is_string => {
+            format!("{text}.split_whitespace().map(std::rc::Rc::<str>::from).collect::<Vec<_>>()")
+        }
         ("büyük-hal", [text]) if is_string => {
             format!("std::rc::Rc::<str>::from({text}.to_uppercase())")
         }

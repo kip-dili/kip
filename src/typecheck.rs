@@ -182,7 +182,6 @@ pub(crate) struct ResolvedCall {
 )]
 pub(crate) enum CallTarget {
     Local(Identifier),
-    Value(Identifier),
     Definition {
         unit: usize,
         name: Identifier,
@@ -681,7 +680,6 @@ impl<'a> Inference<'a> {
                         })?;
                     }
                     self.record(name, &result, span);
-                    self.record_call(expression, &result, || CallTarget::Value(name.clone()));
                     return Ok(result);
                 }
                 break;

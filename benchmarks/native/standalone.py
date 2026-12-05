@@ -3,6 +3,7 @@
 
 import argparse
 from dataclasses import dataclass
+from functools import cache
 from itertools import product
 import json
 import os
@@ -192,9 +193,19 @@ def require_elf(artifact):
         raise ValueError(f"{artifact.name} is not a 64-bit x86 ELF executable")
 
 
+@cache
+def rust_emission_flag(compiler):
+    help_text = subprocess.run(
+        [compiler, "--help"], check=True, capture_output=True, text=True, timeout=10
+    ).stdout
+    # Historical benchmark compilers used a different flag for detached Rust.
+    return "--emit=standalone-rust" if "--emit=standalone-rust" in help_text else "--emit=rust"
+
+
 def emit_standalone(args, source, artifact, env, directory, compiler=None):
     rust_source = artifact.with_suffix(".rs")
-    emit = timed([compiler or args.kipc, "--emit=standalone-rust", "-o", rust_source, source], env, directory)
+    compiler = compiler or args.kipc
+    emit = timed([compiler, rust_emission_flag(compiler), "-o", rust_source, source], env, directory)
     # Compile with rustc alone, without --extern, -L, or a Cargo project.
     rustc_env = {name: value for name, value in env.items() if name not in {"RUST_PATH", "KIPC_RUNTIME"}}
     rustc = timed([args.rustc, "--edition=2024", "-O", rust_source, "-o", artifact], rustc_env, directory)

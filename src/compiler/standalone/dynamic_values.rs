@@ -251,5 +251,5 @@ pub(super) fn primitive_layout(kind: PrimitiveType) -> (&'static str, &'static s
 
 pub(super) fn literal(value: &Literal) -> String {
     let (variant, _) = primitive_layout(value.primitive_type());
-    format!("Datum::{variant}({})", super::emit::literal(value))
+    format!("Datum::{variant}({})", super::literal(value))
 }
