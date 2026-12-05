@@ -227,7 +227,9 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 .find_map(|name| context.get(name))
             && let Some((body, bindings)) = select_clause(clauses, Some(subject), &context)
         {
-            context = bindings;
+            if let Cow::Owned(bindings) = bindings {
+                context = bindings;
+            }
             selected = Some(body);
         }
         let selected = selected.ok_or(EvalError {

@@ -139,17 +139,15 @@ impl<'a> NameResolver<'a> {
                 }
             }
             if converb.is_some() {
-                let mut stems = analyses
+                let stem = analyses
                     .iter()
                     .filter(|item| item.contains("<cv:ip>"))
                     .map(|item| analysis_root(item))
                     .chain(fallback)
                     .map(|stem| name.with_name(stem))
                     .filter(|stem| scope.contains(stem))
-                    .collect::<Vec<_>>();
-                // The longest root takes priority. Retain dictionary order for ties.
-                stems.sort_by_cached_key(|stem| std::cmp::Reverse(stem.name.chars().count()));
-                if let Some(ident) = stems.into_iter().next() {
+                    .min_by_key(|stem| std::cmp::Reverse(stem.name.chars().count()));
+                if let Some(ident) = stem {
                     return vec![(ident, Nominative)];
                 }
             }
@@ -198,15 +196,13 @@ impl<'a> NameResolver<'a> {
             let possessive = analysis
                 .contains("<p3s>")
                 .then(|| self.generate(&format!("{stem}<p3s>")));
-            let mut forms = generated
+            let forms = generated
                 .iter()
-                .chain(possessive.iter().flat_map(|list| list.iter()))
-                .peekable();
-            if allow_root || forms.peek().is_none() {
-                candidates.extend(forms.map(|form| (name.with_name(form.as_str()), case)));
+                .chain(possessive.iter().flat_map(|list| list.iter()));
+            let start = candidates.len();
+            candidates.extend(forms.map(|form| (name.with_name(form.as_str()), case)));
+            if allow_root || candidates.len() == start {
                 candidates.push((base, case));
-            } else {
-                candidates.extend(forms.map(|form| (name.with_name(form.as_str()), case)));
             }
         }
         if !analyses
@@ -316,23 +312,32 @@ pub fn select_case(candidates: &[Candidate], allow_possessive: bool) -> Case {
 }
 
 pub fn strip_bare_case_suffix(name: &Identifier) -> Option<Candidate> {
-    const SUFFIXES: &[&[&str]] = &[
-        GENITIVE_SUFFIXES,
-        &["yla", "yle", "la", "le"],
-        &["nden", "ndan", "nten", "ntan", "den", "dan", "ten", "tan"],
-        &["nde", "nda", "nte", "nta", "de", "da", "te", "ta"],
-        &["ne", "na", "ye", "ya", "e", "a"],
-        &[
-            "ni", "nı", "nu", "nü", "yi", "yı", "yu", "yü", "i", "ı", "u", "ü",
-        ],
+    use Case::*;
+    const SUFFIXES: &[(Case, &[&str])] = &[
+        (Genitive, GENITIVE_SUFFIXES),
+        (Instrumental, &["yla", "yle", "la", "le"]),
+        (
+            Ablative,
+            &["nden", "ndan", "nten", "ntan", "den", "dan", "ten", "tan"],
+        ),
+        (
+            Locative,
+            &["nde", "nda", "nte", "nta", "de", "da", "te", "ta"],
+        ),
+        (Dative, &["ne", "na", "ye", "ya", "e", "a"]),
+        (
+            Accusative,
+            &[
+                "ni", "nı", "nu", "nü", "yi", "yı", "yu", "yü", "i", "ı", "u", "ü",
+            ],
+        ),
     ];
     SUFFIXES
         .iter()
-        .flat_map(|group| group.iter())
-        .find_map(|suffix| {
+        .flat_map(|&(case, group)| group.iter().map(move |suffix| (case, suffix)))
+        .find_map(|(case, suffix)| {
             let base = name.name.strip_suffix(suffix)?;
-            (base.chars().take(2).count() > 1)
-                .then(|| (name.with_name(base), Case::from_explicit_suffix(suffix)))
+            (base.chars().take(2).count() > 1).then(|| (name.with_name(base), case))
         })
 }
 
@@ -387,30 +392,40 @@ pub fn reference_names(expression: &Expression) -> Vec<Identifier> {
     else {
         return Vec::new();
     };
-    let mut names = Vec::new();
-    names.push(identifier.clone());
+    let mut names = vec![identifier.clone()];
+    let mut add = |name: &Identifier| {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    };
     let case = expression.annotation.case;
-    names.extend(
-        candidates
-            .iter()
-            .filter(|(_, candidate)| *candidate == case)
-            .map(|(name, _)| name.clone()),
-    );
-    names.extend(candidates.iter().map(|(name, _)| name.clone()));
-    names.extend(infinitive_root(identifier));
+    for (name, _) in candidates
+        .iter()
+        .filter(|(_, candidate)| *candidate == case)
+    {
+        add(name);
+    }
+    for (name, _) in candidates {
+        add(name);
+    }
+    if let Some(root) = infinitive_root(identifier) {
+        add(&root);
+    }
     if let Some(root) = converb_suffix(&identifier.name) {
-        names.push(identifier.with_name(root));
+        add(&identifier.with_name(root));
         if let Some(root) = root.strip_suffix('y').filter(|root| !root.is_empty()) {
-            names.push(identifier.with_name(root));
+            add(&identifier.with_name(root));
         }
     }
     if let Some(base) = copula_root(&identifier.name) {
         let root = identifier.with_name(base.trim_end_matches('\''));
-        names.extend(infinitive_root(&root));
-        names.push(root);
+        if let Some(infinitive) = infinitive_root(&root) {
+            add(&infinitive);
+        }
+        add(&root);
     }
-    names.extend(strip_bare_case_suffix(identifier).map(|(name, _)| name));
-    let mut known = HashSet::new();
-    names.retain(|name| known.insert(name.clone()));
+    if let Some((name, _)) = strip_bare_case_suffix(identifier) {
+        add(&name);
+    }
     names
 }

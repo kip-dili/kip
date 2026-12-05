@@ -53,13 +53,20 @@ function matchesType(type, value) {
 }
 
 function arrange(parameters, args) {
-    const available = new Set(args.keys());
+    if (parameters.length === args.length && parameters.every(([, expected, type], index) => {
+        const [value, [written]] = args[index];
+        return expected === written && matchesType(type, value);
+    })) {
+        return { score: 0, ordered: args.map(([value]) => value) };
+    }
+    const available = args.slice();
     const ordered = [];
     let score = 0;
     for (const [, expected, type] of parameters) {
-        let best;
-        for (const index of available) {
-            const [value, forms, flexible] = args[index];
+        let best = -1;
+        let bestPenalty = Infinity;
+        for (let index = 0; index < available.length; index++) {
+            const [value, forms, flexible] = available[index];
             if (!matchesType(type, value)) continue;
             const [written] = forms;
             let penalty;
@@ -68,15 +75,19 @@ function arrange(parameters, args) {
             else if (forms.includes(0) || expected === 8 && written === 1 || expected === 1 && written === 8) penalty = 3;
             else if (flexible && !(expected === 6 && written === 5)) penalty = 4;
             else continue;
-            if (best === undefined || penalty < best.penalty) best = { index, penalty };
+            if (penalty < bestPenalty) {
+                best = index;
+                bestPenalty = penalty;
+            }
+            if (penalty === 0) break;
         }
-        if (best !== undefined) {
-            score += best.penalty;
-            ordered.push(args[best.index][0]);
-            available.delete(best.index);
+        if (best >= 0) {
+            score += bestPenalty;
+            ordered.push(available[best][0]);
+            available.splice(best, 1);
         }
     }
-    if (available.size !== 0) return undefined;
+    if (available.length !== 0) return undefined;
     return { score, ordered };
 }
 
@@ -297,7 +308,9 @@ export async function createRuntime(entry) {
 
     function register(name, definition) {
         if (!definitions.has(name)) definitions.set(name, []);
-        definitions.get(name).unshift({ name, ...definition });
+        const overloads = definitions.get(name);
+        const firstUser = definition.primitive ? 0 : overloads.findIndex(item => !item.primitive);
+        overloads.splice(firstUser < 0 ? overloads.length : firstUser, 0, { name, ...definition });
     }
 
     function resolve(scope, names) {
@@ -310,9 +323,8 @@ export async function createRuntime(entry) {
                 if (overloads.length === 0) return globals.get(name);
                 break;
             }
-            const candidates = definitions.get(name) ?? [];
-            overloads.push(...candidates.filter(definition => definition.primitive));
-            overloads.push(...candidates.filter(definition => !definition.primitive));
+            const candidates = definitions.get(name);
+            if (candidates !== undefined) overloads.push(...candidates);
         }
         if (overloads.length === 0) throw new ReferenceError(`Unknown Kip name: ${names[0]}`);
         const preferred = overloads.indexOf(scope.get(activeDefinition));
@@ -322,7 +334,7 @@ export async function createRuntime(entry) {
 
     function call(value, args) {
         if (!value?.[closure]) throw new TypeError("Expected a Kip function");
-        const applied = [...value.applied, ...args];
+        const applied = value.applied.length === 0 ? args : [...value.applied, ...args];
         let best;
         const partial = [];
         for (const definition of value.overloads) {
@@ -337,6 +349,7 @@ export async function createRuntime(entry) {
             if (definition.parameters.length === applied.length) {
                 if (best === undefined || ordered.score < best.score) {
                     best = { [tailCall]: true, definition, args: ordered.ordered, score: ordered.score };
+                    if (ordered.score === 0) return best;
                 }
             } else {
                 partial.push(definition);
@@ -375,6 +388,7 @@ export async function createRuntime(entry) {
         constructor(name, type, parameters) { register(name, { parameters, type }); },
         async choose(scope, subject, clauses) {
             for (const [pattern, body] of clauses) {
+                if (pattern[0] === 0) return await body(scope);
                 const environment = new Map(scope);
                 if (match(pattern, subject, environment)) return await body(environment);
             }

@@ -69,13 +69,20 @@ impl Index {
             .map(|reference| (reference.span, (&reference.name, &reference.ty)))
             .collect::<HashMap<_, _>>();
         let mut renderer = Renderer::new(resolver);
+        let mut sites = HashMap::new();
         for unit in statements {
-            let site = Site::new(unit);
-            index.register(&site, &unit.statement, &types, &mut renderer);
+            let site = sites
+                .entry(unit.path.as_path())
+                .or_insert_with(|| Site::new(unit));
+            index.register(site, &unit.statement, &types, &mut renderer);
         }
         for unit in statements {
-            let site = Site::new(unit);
-            index.walk(&site, &unit.statement, &types, &mut renderer);
+            index.walk(
+                &sites[unit.path.as_path()],
+                &unit.statement,
+                &types,
+                &mut renderer,
+            );
         }
         index
     }

@@ -1,5 +1,4 @@
 //! Bidirectional lookup of Kip's bundled TRmorph dictionary.
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::num::NonZeroU32;
@@ -311,32 +310,29 @@ impl Morphology {
             token: usize,
             arcs: ArcCursor<'a>,
             restore_length: usize,
+            previous_visit: (usize, u8),
         }
 
         let tokens = self.tokenize(input);
         let mut results = Vec::new();
         let mut output = String::with_capacity(input.len());
-        let mut active = HashMap::from([((0, 0), 1u8)]);
+        // Input only advances along a path, so the latest visit to a state
+        // counts all active visits to it at the current token.
+        let mut active = vec![(0, 0); self.states.len()];
+        active[0] = (0, 1);
         let mut stack = vec![Frame {
             state: 0,
             token: 0,
             arcs: self.arc_cursor(0, tokens.first().map(|(id, _)| *id), direction),
             restore_length: 0,
+            previous_visit: (0, 0),
         }];
         if self.states[0].accepts && tokens.is_empty() {
             results.push(String::new());
         }
         while let Some(frame) = stack.last_mut() {
             let Some(arc_number) = frame.arcs.next() else {
-                let key = (frame.state, frame.token);
-                let Entry::Occupied(mut visits) = active.entry(key) else {
-                    unreachable!("a traversal frame must have an active visit");
-                };
-                if *visits.get() == 1 {
-                    visits.remove();
-                } else {
-                    *visits.get_mut() -= 1;
-                }
+                active[frame.state] = frame.previous_visit;
                 output.truncate(frame.restore_length);
                 stack.pop();
                 continue;
@@ -356,11 +352,16 @@ impl Morphology {
             };
             let next_token = frame.token + consumed;
             let destination = arc.target as usize;
-            let visits = active.entry((destination, next_token)).or_default();
-            if *visits == 2 {
+            let previous_visit = active[destination];
+            let visits = if previous_visit.0 == next_token {
+                previous_visit.1
+            } else {
+                0
+            };
+            if visits == 2 {
                 continue;
             }
-            *visits += 1;
+            active[destination] = (next_token, visits + 1);
 
             let restore_length = output.len();
             match write {
@@ -388,6 +389,7 @@ impl Morphology {
                     direction,
                 ),
                 restore_length,
+                previous_visit,
             });
         }
         results

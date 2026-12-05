@@ -1,5 +1,5 @@
 //! Module loading and the library entry points shared by Kip front ends.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -219,7 +219,10 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         } else {
             None
         };
-        if let Some(statements) = cache.as_deref().and_then(restore_prelude) {
+        if let Some(statements) = cache
+            .as_deref()
+            .and_then(|cache| restore_prelude(cache, &entry))
+        {
             for unit in &statements {
                 self.context.insert(&unit.statement);
             }
@@ -236,7 +239,11 @@ impl<I: BufRead, O: Write> Engine<I, O> {
             && let Some(parent) = cache.parent()
             && fs::create_dir_all(parent).is_ok()
         {
-            let _ = crate::cache::write_json(&cache, &statements);
+            let parsed = statements
+                .iter()
+                .map(|unit| (&unit.path, &unit.statement))
+                .collect::<Vec<_>>();
+            let _ = crate::cache::write_json(&cache, &parsed);
         }
         Ok(statements)
     }
@@ -659,18 +666,25 @@ fn parser_fingerprint() -> u64 {
     })
 }
 
-fn restore_prelude(cache: &Path) -> Option<Vec<SourceStatement>> {
+fn restore_prelude(cache: &Path, entry: &Path) -> Option<Vec<SourceStatement>> {
     let file = fs::File::open(cache).ok()?;
-    let statements: Vec<SourceStatement> =
+    let statements: Vec<(Rc<PathBuf>, Statement)> =
         serde_json::from_reader(io::BufReader::new(file)).ok()?;
-    for unit in &statements {
-        let path = unit.path.strip_prefix(BUILTIN_ROOT).ok()?;
-        let packaged = library_contents(path)?;
-        if unit.source.as_ref() != packaged {
-            return None;
-        }
-    }
-    Some(statements)
+    let sources = LIBRARY
+        .iter()
+        .map(|(name, source)| (Path::new(BUILTIN_ROOT).join(name), Rc::<str>::from(*source)))
+        .collect::<HashMap<_, _>>();
+    statements
+        .into_iter()
+        .map(|(path, statement)| {
+            Some(SourceStatement {
+                source: Rc::clone(sources.get(path.as_path())?),
+                primary: path.as_path() == entry,
+                path,
+                statement,
+            })
+        })
+        .collect()
 }
 
 fn library_contents(relative: &Path) -> Option<&'static str> {

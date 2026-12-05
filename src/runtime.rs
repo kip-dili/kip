@@ -2,6 +2,7 @@
 mod primitives;
 mod trace;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{BufRead, Write};
@@ -254,7 +255,13 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
 
     fn register(&mut self, definition: Definition) {
         let options = self.definitions.entry(definition.name.clone()).or_default();
-        options.push(Rc::new(definition));
+        // Primitives take precedence. Within each group the newest comes first.
+        let position = if matches!(definition.implementation, Implementation::Primitive) {
+            0
+        } else {
+            options.partition_point(|item| matches!(item.implementation, Implementation::Primitive))
+        };
+        options.insert(position, Rc::new(definition));
     }
 
     fn evaluate_in(&mut self, expression: &Expression, context: &Environment) -> Result<RcValue> {
@@ -316,9 +323,14 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             cases: argument.grammatical_cases(),
                             flexible: match &argument.kind {
                                 ExpressionKind::Apply { .. } => true,
-                                ExpressionKind::Reference { .. } => reference_names(argument)
-                                    .iter()
-                                    .any(|name| environment.contains_key(name)),
+                                ExpressionKind::Reference { identifier, .. } => {
+                                    !environment.is_empty()
+                                        && (environment.contains_key(identifier)
+                                            || reference_names(argument)
+                                                .iter()
+                                                .skip(1)
+                                                .any(|name| environment.contains_key(name)))
+                                }
                                 _ => false,
                             },
                         })
@@ -361,8 +373,11 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         let ExpressionKind::Reference { identifier, .. } = &expression.kind else {
             unreachable!("called only on references");
         };
+        if let Some(value) = environment.get(identifier) {
+            return Ok(Rc::clone(value));
+        }
         let roots = reference_names(expression);
-        for name in &roots {
+        for name in roots.iter().skip(1) {
             if let Some(value) = environment.get(name) {
                 return Ok(Rc::clone(value));
             }
@@ -376,24 +391,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 break;
             }
             if let Some(definitions) = self.definitions.get(name) {
-                options.extend(
-                    definitions
-                        .iter()
-                        .rev()
-                        .filter(|definition| {
-                            matches!(definition.implementation, Implementation::Primitive)
-                        })
-                        .cloned(),
-                );
-                options.extend(
-                    definitions
-                        .iter()
-                        .rev()
-                        .filter(|definition| {
-                            !matches!(definition.implementation, Implementation::Primitive)
-                        })
-                        .cloned(),
-                );
+                options.extend(definitions.iter().cloned());
             }
         }
         if options.is_empty() {
@@ -456,18 +454,19 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     }
 }
 
-fn select_clause<'a>(
+fn select_clause<'a, 'env>(
     clauses: &'a [Clause],
     subject: Option<&RcValue>,
-    environment: &Environment,
-) -> Option<(&'a Expression, Environment)> {
+    environment: &'env Environment,
+) -> Option<(&'a Expression, Cow<'env, Environment>)> {
     clauses.iter().find_map(|clause| {
+        if matches!(clause.pattern.kind, PatternKind::Wildcard) {
+            return Some((&clause.body, Cow::Borrowed(environment)));
+        }
+        let subject = subject?;
         let mut bindings = environment.clone();
-        let matched = subject.map_or_else(
-            || matches!(clause.pattern.kind, PatternKind::Wildcard),
-            |value| match_pattern(&clause.pattern, value, &mut bindings),
-        );
-        matched.then_some((&clause.body, bindings))
+        match_pattern(&clause.pattern, subject, &mut bindings)
+            .then_some((&clause.body, Cow::Owned(bindings)))
     })
 }
 
@@ -477,13 +476,12 @@ fn select_call(
     name: &Identifier,
     span: Span,
 ) -> Result<Flow> {
-    let total = function.supplied.len() + arguments.len();
-    let supplied = function
-        .supplied
-        .iter()
-        .cloned()
-        .chain(arguments)
-        .collect::<Vec<_>>();
+    let supplied = if function.supplied.is_empty() {
+        arguments
+    } else {
+        function.supplied.iter().cloned().chain(arguments).collect()
+    };
+    let total = supplied.len();
     let mut partial = Vec::new();
     let mut best: Option<(u32, Call)> = None;
     for option in &function.options {
@@ -491,6 +489,24 @@ fn select_call(
             continue;
         }
         let exact = option.arguments.len() == total;
+        if exact
+            && option
+                .arguments
+                .iter()
+                .zip(&supplied)
+                .all(|(ty, argument)| {
+                    ty.annotation.case == argument.cases[0] && value_matches(ty, &argument.value)
+                })
+        {
+            return Ok(Flow::TailCall(Call {
+                function: Rc::clone(option),
+                arguments: supplied
+                    .into_iter()
+                    .map(|argument| argument.value)
+                    .collect(),
+                span,
+            }));
+        }
         let arranged = arrange_arguments(&option.arguments, &supplied).or_else(|| {
             (matches!(option.implementation, Implementation::Constructor(_))
                 && exact
@@ -508,14 +524,15 @@ fn select_call(
                         .into_iter()
                         .map(|index| Rc::clone(&supplied[index].value))
                         .collect();
-                    best = Some((
-                        score,
-                        Call {
-                            function: Rc::clone(option),
-                            arguments,
-                            span,
-                        },
-                    ));
+                    let call = Call {
+                        function: Rc::clone(option),
+                        arguments,
+                        span,
+                    };
+                    if score == 0 {
+                        return Ok(Flow::TailCall(call));
+                    }
+                    best = Some((score, call));
                 }
             } else {
                 partial.push(Rc::clone(option));

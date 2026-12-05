@@ -8,9 +8,9 @@ Tests are organized by expected outcome.
 - Optional `.args`: whitespace-separated CLI args to pass to `kip --exec`.
 - Optional `.env`: per-test environment overrides (`KEY=VALUE`, one per line).
 
-Run with `stack test`. The test runner invokes the `kip` executable with
-`--exec`, so make sure it is on your `PATH` (e.g. `stack install`) or set
-`KIP_BIN` to its path.
+Run the suite with `cargo test`. The runner uses the `kip` and `kip-lsp`
+executables built by Cargo. Set `KIP_BIN` or `KIP_LSP_BIN` to test a different
+build.
 
 JS parity tests compare `kip --exec` output with `kip --codegen js` run under
 Node.js (as ES modules to support top-level await). Ensure `node` is on your
@@ -18,17 +18,17 @@ Node.js (as ES modules to support top-level await). Ensure `node` is on your
 
 ## Running Specific Test Subsets
 
-You can run only specific tests using the `-p` pattern matcher:
+Pass a test-name filter after `--`.
 
 ```bash
 # Run only JS tests
-stack test --ta '-p "js"'
+cargo test --test integration -- 'js::'
 
 # Run only REPL tests
-stack test --ta '-p "repl"'
+cargo test --test integration -- 'repl::'
 ```
 
-The `-p` flag filters tests by their description, which includes the test file path.
+Test names include the group and fixture filename.
 
 ## Reliable Performance Comparisons
 
