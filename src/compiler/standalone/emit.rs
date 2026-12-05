@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -12,6 +13,12 @@ use super::{Emitter, Result, unsupported};
 
 type Locals = HashMap<Identifier, String>;
 type Generics = BTreeMap<Identifier, String>;
+
+struct SelfTailCall<'a> {
+    unit: usize,
+    parameters: &'a [String],
+    emitted: Cell<bool>,
+}
 
 impl Emitter<'_> {
     pub(super) fn definition(&mut self, id: usize) -> Result<String> {
@@ -41,14 +48,13 @@ impl Emitter<'_> {
                 ..
             } => {
                 let mut generics = Generics::new();
-                let mut parameters_out = vec!["source_file: &str".to_owned()];
+                let mut parameter_names = Vec::new();
+                let mut parameter_types = Vec::new();
                 let mut locals = Locals::new();
-                let mut first = None;
                 for parameter in parameters {
                     let local = self.local();
-                    first.get_or_insert_with(|| local.clone());
-                    let ty = self.parameter_type(&parameter.ty, &mut generics)?;
-                    parameters_out.push(format!("{local}: {ty}"));
+                    parameter_types.push(self.parameter_type(&parameter.ty, &mut generics)?);
+                    parameter_names.push(local.clone());
                     locals.insert(parameter.name.identifier.clone(), local);
                 }
                 let inferred;
@@ -63,9 +69,33 @@ impl Emitter<'_> {
                     &inferred
                 };
                 let result = self.ty(result, &mut generics)?;
-                let body = self.branches(clauses, first.as_deref(), &locals)?;
+                let tail = SelfTailCall {
+                    unit: id,
+                    parameters: &parameter_names,
+                    emitted: Cell::new(false),
+                };
+                let body = self.branches(
+                    clauses,
+                    parameter_names.first().map(String::as_str),
+                    &locals,
+                    Some(&tail),
+                )?;
                 let generics = declare_generics(&generics);
-                let args = parameters_out.join(", ");
+                let mutable = if tail.emitted.get() { "mut " } else { "" };
+                let args = std::iter::once("source_file: &str".to_owned())
+                    .chain(
+                        parameter_names
+                            .iter()
+                            .zip(parameter_types)
+                            .map(|(name, ty)| format!("{mutable}{name}: {ty}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let body = if tail.emitted.get() {
+                    format!("loop {{\nbreak {{\n{body}\n}};\n}}")
+                } else {
+                    body
+                };
                 Ok(format!(
                     "\n// Kip function {}\nfn {}{generics}({args}) -> {result} {{\n{body}\n}}\n",
                     name.identifier,
@@ -113,20 +143,29 @@ impl Emitter<'_> {
         expression: &Expression,
         locals: &Locals,
     ) -> Result<String> {
+        self.emit_expression(expression, locals, None)
+    }
+
+    fn emit_expression(
+        &mut self,
+        expression: &Expression,
+        locals: &Locals,
+        tail: Option<&SelfTailCall<'_>>,
+    ) -> Result<String> {
         match &expression.kind {
             ExpressionKind::Literal(value) => Ok(literal(value)),
             ExpressionKind::List(items) => {
                 let values = self.arguments(items, locals)?;
                 Ok(format!("List::from_vec(vec![{}])", values.join(", ")))
             }
-            ExpressionKind::Ascribe(_, value) => self.expression(value, locals),
-            ExpressionKind::Reference { .. } => self.call(expression, &[], locals),
+            ExpressionKind::Ascribe(_, value) => self.emit_expression(value, locals, tail),
+            ExpressionKind::Reference { .. } => self.call(expression, &[], locals, tail),
             ExpressionKind::Apply {
                 function,
                 arguments,
             } => {
                 if matches!(function.kind, ExpressionKind::Reference { .. }) {
-                    return self.call(function, arguments, locals);
+                    return self.call(function, arguments, locals, tail);
                 }
                 let function = self.expression(function, locals)?;
                 let args = self.arguments(arguments, locals)?;
@@ -135,7 +174,7 @@ impl Emitter<'_> {
             ExpressionKind::Match { scrutinee, clauses } => {
                 let value = self.expression(scrutinee, locals)?;
                 let local = self.local();
-                let branch = self.branches(clauses, Some(&local), locals)?;
+                let branch = self.branches(clauses, Some(&local), locals, tail)?;
                 Ok(format!("{{\nlet {local} = {value};\n{branch}\n}}"))
             }
             ExpressionKind::Sequence(first, second) => {
@@ -149,7 +188,7 @@ impl Emitter<'_> {
                     } else {
                         (self.expression(first, locals)?, None, "_".to_owned())
                     };
-                let next = self.expression(second, frame.as_ref().unwrap_or(locals))?;
+                let next = self.emit_expression(second, frame.as_ref().unwrap_or(locals), tail)?;
                 Ok(format!("{{\nlet {binding} = {value};\n{next}\n}}"))
             }
             ExpressionKind::Bind { .. } => Err(unsupported("a binding outside a sequence")),
@@ -168,6 +207,7 @@ impl Emitter<'_> {
         reference: &Expression,
         arguments: &[Expression],
         locals: &Locals,
+        tail: Option<&SelfTailCall<'_>>,
     ) -> Result<String> {
         let selected = self
             .calls
@@ -222,11 +262,24 @@ impl Emitter<'_> {
                         }
                     })
                     .collect();
-                let call = self.apply(*unit, name, &arranged, &selected.result)?;
-                let call = if partial {
-                    format!("move |{}| {call}", captures.join(", "))
+                let call = if let Some(tail) = tail.filter(|tail| tail.unit == *unit && !partial) {
+                    tail.emitted.set(true);
+                    if arranged.is_empty() {
+                        "continue;".to_owned()
+                    } else {
+                        format!(
+                            "({},) = ({},);\ncontinue;",
+                            tail.parameters.join(", "),
+                            arranged.join(", ")
+                        )
+                    }
                 } else {
-                    call
+                    let call = self.apply(*unit, name, &arranged, &selected.result)?;
+                    if partial {
+                        format!("move |{}| {call}", captures.join(", "))
+                    } else {
+                        call
+                    }
                 };
                 if values.is_empty() {
                     return Ok(call);
@@ -281,11 +334,12 @@ impl Emitter<'_> {
         clauses: &[Clause],
         subject: Option<&str>,
         locals: &Locals,
+        tail: Option<&SelfTailCall<'_>>,
     ) -> Result<String> {
         if let [clause] = clauses
             && matches!(clause.pattern.kind, PatternKind::Wildcard)
         {
-            return self.expression(&clause.body, locals);
+            return self.emit_expression(&clause.body, locals, tail);
         }
         let mut out = String::new();
         let subject = subject.ok_or_else(|| unsupported("a clause without a subject"))?;
@@ -302,7 +356,7 @@ impl Emitter<'_> {
                 &mut checks,
                 &mut bindings,
             )?;
-            let body = self.expression(&clause.body, &frame)?;
+            let body = self.emit_expression(&clause.body, &frame, tail)?;
             if checks.is_empty() {
                 writeln!(out, "{{\n{bindings}{body}\n}}").unwrap();
                 return Ok(out);

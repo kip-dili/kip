@@ -192,9 +192,9 @@ def require_elf(artifact):
         raise ValueError(f"{artifact.name} is not a 64-bit x86 ELF executable")
 
 
-def emit_standalone(args, source, artifact, env, directory):
+def emit_standalone(args, source, artifact, env, directory, compiler=None):
     rust_source = artifact.with_suffix(".rs")
-    emit = timed([args.kipc, "--emit=standalone-rust", "-o", rust_source, source], env, directory)
+    emit = timed([compiler or args.kipc, "--emit=standalone-rust", "-o", rust_source, source], env, directory)
     # Compile with rustc alone, without --extern, -L, or a Cargo project.
     rustc_env = {name: value for name, value in env.items() if name not in {"RUST_PATH", "KIPC_RUNTIME"}}
     rustc = timed([args.rustc, "--edition=2024", "-O", rust_source, "-o", artifact], rustc_env, directory)
@@ -213,9 +213,16 @@ def build(args, root, directory, env):
     emit, rustc = emit_standalone(args, source, standalone, env, directory)
     baseline_compile = timed([args.baseline or args.kipc, "-o", baseline, source], env, directory)
     # An emitted program must read its CNF at runtime, including after the Kip source is removed.
-    source.unlink()
     require_elf(baseline)
-    return input_file, standalone, baseline, {"emit_rust": emit, "rustc": rustc, "kipc_baseline": baseline_compile}
+    executables = {"baseline": baseline, "standalone": standalone}
+    timings = {"emit_rust": emit, "rustc": rustc, "kipc_baseline": baseline_compile}
+    if args.previous_standalone:
+        previous = directory / "previous-standalone"
+        previous_emit, previous_rustc = emit_standalone(args, source, previous, env, directory, args.previous_standalone)
+        executables["previous-standalone"] = previous
+        timings |= {"previous_emit_rust": previous_emit, "previous_rustc": previous_rustc}
+    source.unlink()
+    return input_file, executables, timings
 
 
 def verify_original_program(args, root, directory, env, native_env):
@@ -242,10 +249,10 @@ def replace_input(path, case):
 def benchmark(args, root, directory, env):
     small_cases = list(original_cases(root)) + list(edge_cases()) + list(randomized(args.seed))
     large_cases = list(ring_cases(root))
-    input_file, standalone, baseline, compile_times = build(args, root, directory, env)
+    input_file, executables, compile_times = build(args, root, directory, env)
     native_env = {name: value for name, value in env.items() if not name.startswith("KIPC_")}
     native_env["PATH"] = ""
-    settings = {"baseline": (baseline, native_env), "standalone": (standalone, native_env)}
+    settings = {name: (binary, native_env) for name, binary in executables.items()}
     interpreters = {"interpreter": args.kip, "haskell": args.haskell}
     for name, binary in interpreters.items():
         if binary is None:
@@ -276,7 +283,7 @@ def benchmark(args, root, directory, env):
 
     for case in small_cases:
         replace_input(input_file, case)
-        for name in ("standalone", "baseline"):
+        for name in executables:
             execute(name, case, 0)
     print(f"verified {len(small_cases)} small/edge cases (seed {args.seed:#x})", flush=True)
 
@@ -299,6 +306,7 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--kipc", type=Path, help="compiler with standalone Rust emission")
     parser.add_argument("--baseline", type=Path, help="normal kipc compiler, defaults to --kipc")
+    parser.add_argument("--previous-standalone", type=Path, help="optional standalone compiler for a paired trial")
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
     parser.add_argument("--kip", type=Path, help="optional Rust Kip interpreter")
     parser.add_argument("--haskell", type=Path, help="optional Haskell Kip interpreter")
@@ -319,7 +327,7 @@ def main():
         print(f"generated {len(cases)} fixtures (seed {args.seed:#x}) and checked random and ring oracles")
         return
 
-    for argument in ("kipc", "baseline", "kip", "haskell", "haskell_data_dir"):
+    for argument in ("kipc", "baseline", "previous_standalone", "kip", "haskell", "haskell_data_dir"):
         if (path := getattr(args, argument)) is not None:
             setattr(args, argument, path.resolve())
     args.rustc = path_for_tool(args.rustc)
