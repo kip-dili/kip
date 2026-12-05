@@ -38,16 +38,20 @@ def main():
     parser.add_argument("--haskell", type=Path, required=True, help="original release binary")
     parser.add_argument("--rust", type=Path, required=True, help="Rust release binary")
     parser.add_argument("--haskell-data-dir", type=Path, help="original checkout or installed package data")
+    parser.add_argument("--cnf", type=Path, default=CNF, help="DIMACS fixture (default: xor-ring-128.cnf)")
     parser.add_argument("--runs", type=int, default=3, help="timed runs per implementation")
     parser.add_argument("--timeout", type=int, default=150, help="seconds allowed per run")
     args = parser.parse_args()
     if args.runs < 1 or args.timeout < 1:
         parser.error("--runs and --timeout must be positive")
+    fixture = args.cnf.resolve()
+    if not fixture.is_file():
+        parser.error(f"CNF fixture does not exist: {fixture}")
 
     definitions, removed = FIXTURE_CALLS.subn("", SOLVER.read_text(encoding="utf-8").rstrip() + "\n")
     if removed != 1:
         raise RuntimeError(f"Could not locate the trailing benchmark calls in {SOLVER}")
-    program = f"{definitions}\n{json.dumps(str(CNF), ensure_ascii=False)}den okuyup-çöz.\n"
+    program = f"{definitions}\n{json.dumps(str(fixture), ensure_ascii=False)}den okuyup-çöz.\n"
     binaries = {"Haskell": args.haskell.resolve(), "Rust": args.rust.resolve()}
     measurements = {name: [] for name in binaries}
 
