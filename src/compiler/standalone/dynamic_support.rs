@@ -85,17 +85,16 @@ fn evaluate_bare(
 }
 
 fn dispatch(saved: Rc<Saved>, supplied: ArgumentBuffer<Supplied>, site: usize) -> Outcome {
-    let supplied = if saved.captured.is_empty() {
-        supplied
-    } else {
-        ArgumentBuffer::Heap(
-            saved
-                .captured
+    let supplied = match (saved.captured.as_slice(), supplied) {
+        ([], supplied) => supplied,
+        ([first], ArgumentBuffer::One([second])) => ArgumentBuffer::Two([first.clone(), second]),
+        (captured, supplied) => ArgumentBuffer::Heap(
+            captured
                 .iter()
                 .cloned()
                 .chain(supplied.into_vec())
                 .collect(),
-        )
+        ),
     };
     let choices = family_choices(saved.family);
     let mut viable = Vec::new();
