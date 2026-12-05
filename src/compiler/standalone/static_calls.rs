@@ -25,6 +25,7 @@ struct StaticCall {
     syntax: Vec<Syntax>,
     observations: Vec<String>,
     dag: Dag,
+    used_in_tail: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +45,17 @@ impl StaticCalls {
         })
     }
 
+    pub(super) fn tail_targets(&self) -> impl Iterator<Item = DefinitionId> + '_ {
+        self.calls
+            .iter()
+            .filter(|call| call.used_in_tail)
+            .flat_map(|call| &call.dag.nodes)
+            .filter_map(|node| match node {
+                Node::Leaf(Leaf::Direct { id, .. }) => Some(*id),
+                _ => None,
+            })
+    }
+
     /// Specialize an invocation with an already resolved callable family.
     /// Candidates are the known eligible snapshot, in lookup order. Syntax
     /// and the eventual argument array include the raw captured prefix.
@@ -54,6 +66,7 @@ impl StaticCalls {
         syntax: &[ArgumentSyntax],
         catalog: &Catalog<'_>,
         layouts: &Layouts,
+        used_in_tail: bool,
     ) -> Option<usize> {
         let name = catalog.definition(*candidates.first()?).name.to_string();
         let key = CallKey {
@@ -65,6 +78,9 @@ impl StaticCalls {
                 .collect(),
         };
         if let Some(&result) = self.ids.get(&key) {
+            if used_in_tail && let Some(id) = result {
+                self.calls[id].used_in_tail = true;
+            }
             return result;
         }
 
@@ -113,6 +129,7 @@ impl StaticCalls {
                     syntax: key.syntax.clone(),
                     observations,
                     dag,
+                    used_in_tail,
                 });
                 id
             });

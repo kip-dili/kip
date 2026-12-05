@@ -212,6 +212,15 @@ impl Compiler<'_> {
             .flat_map(|family| &self.lookup.families()[family])
             .copied()
             .collect();
+        let entered: BTreeSet<_> = scored
+            .iter()
+            .copied()
+            .chain(
+                self.static_calls
+                    .tail_targets()
+                    .filter(|&id| self.catalog.definition(id).kind == DefinitionKind::Function),
+            )
+            .collect();
         output.push_str("const DEFINITIONS: &[DefinitionInfo] = &[\n");
         for id in &definitions {
             let value = self.catalog.definition(*id);
@@ -253,7 +262,7 @@ impl Compiler<'_> {
         for (&id, &key) in &keys {
             let definition = self.catalog.definition(id);
             match definition.kind {
-                DefinitionKind::Function => {
+                DefinitionKind::Function if entered.contains(&id) => {
                     let (unpack, array) = entry_arguments(definition.domains.len());
                     writeln!(
                         entry,
@@ -262,19 +271,22 @@ impl Compiler<'_> {
                     )
                     .unwrap();
                 }
+                DefinitionKind::Function => {}
                 DefinitionKind::Primitive => {
                     let name = definition.name;
                     let body =
                         dynamic_primitives::body(name, definition.domains.len(), &constructors)?;
                     letters |= matches!(name.name.as_ref(), "harflik" | "harf-rakamlık");
                     writeln!(output, "fn primitive_{key}(source_file: &std::path::Path, args: ArgumentBuffer<Datum>, site: usize) -> Datum {{\n{body}\n}}").unwrap();
-                    writeln!(
-                        entry,
-                        "{key} => Outcome::Return(primitive_{key}(source_file, args, site)),"
-                    )
-                    .unwrap();
+                    if entered.contains(&id) {
+                        writeln!(
+                            entry,
+                            "{key} => Outcome::Return(primitive_{key}(source_file, args, site)),"
+                        )
+                        .unwrap();
+                    }
                 }
-                DefinitionKind::Constructor => {
+                DefinitionKind::Constructor if entered.contains(&id) => {
                     let arity = definition.domains.len();
                     let (unpack, array) = if arity == 0 {
                         (String::new(), "[]".to_owned())
@@ -284,6 +296,7 @@ impl Compiler<'_> {
                     let value = self.layouts.construct(self.layouts.tag(id), &array);
                     writeln!(entry, "{key} => {{ {unpack} Outcome::Return({value}) }},").unwrap();
                 }
+                DefinitionKind::Constructor => {}
             }
             if scored.contains(&id) {
                 self.score_function(output, &mut scores, id, key);
@@ -655,6 +668,7 @@ impl Compiler<'_> {
                 &syntax,
                 &self.catalog,
                 &self.layouts,
+                tail,
             )?;
             plans.push((family, plan));
         }
@@ -722,6 +736,7 @@ impl Compiler<'_> {
                     &[],
                     &self.catalog,
                     &self.layouts,
+                    tail,
                 )?;
                 format!("static_call_{plan}::<{tail}>(source_file, [], {site})")
             } else {
