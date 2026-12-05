@@ -1,5 +1,7 @@
 //! Case-ordered evaluation and overload dispatch.
 mod lowered;
+#[doc(hidden)]
+pub mod native;
 mod primitives;
 mod trace;
 
@@ -53,7 +55,11 @@ impl FunctionValue {
     }
 
     fn evaluates_bare(&self, case: Case, identifier: &Identifier) -> bool {
-        infinitive_stem(&identifier.name).is_none()
+        self.evaluates_bare_case(case, infinitive_stem(&identifier.name).is_some())
+    }
+
+    fn evaluates_bare_case(&self, case: Case, infinitive: bool) -> bool {
+        !infinitive
             && self.options.iter().any(|definition| {
                 definition.arguments.is_empty()
                     && (case != Case::Instrumental
@@ -77,6 +83,7 @@ enum Implementation {
         execution: Vec<ExecutableClause>,
         frame_size: usize,
     },
+    Native(native::Function),
     Primitive,
     Constructor(Identifier),
 }
@@ -312,8 +319,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
         match statement {
             Statement::Value { name, value, .. } => {
                 let value = self.evaluate(&value)?;
-                self.values.insert(name.identifier, value);
-                self.cached_globals.clear();
+                self.set_value(name.identifier, value);
             }
             Statement::Function {
                 name,
@@ -363,6 +369,11 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
     pub fn evaluate(&mut self, expression: &Expression) -> Result<RcValue> {
         let (expression, frame_size) = lowered::expression(expression);
         self.evaluate_in(&expression, &mut vec![None; frame_size])
+    }
+
+    fn set_value(&mut self, name: Identifier, value: RcValue) {
+        self.values.insert(name, value);
+        self.cached_globals.clear();
     }
 
     fn register(&mut self, definition: Definition) {
@@ -503,25 +514,32 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             Binding::Local(slot) => Ok(Rc::clone(
                 environment[*slot].as_ref().expect("bound local slot"),
             )),
-            Binding::Global { names, slot: None } => {
-                self.resolve_global(&reference.identifier, span, names)
-            }
-            Binding::Global {
-                names,
-                slot: Some(slot),
-            } => {
-                let slot = *slot;
-                if let Some(Some(value)) = self.cached_globals.get(slot) {
-                    return Ok(Rc::clone(value));
-                }
-                let value = self.resolve_global(&reference.identifier, span, names)?;
-                if slot >= self.cached_globals.len() {
-                    self.cached_globals.resize_with(slot + 1, || None);
-                }
-                self.cached_globals[slot] = Some(Rc::clone(&value));
-                Ok(value)
+            Binding::Global { names, slot } => {
+                self.resolve_cached_global(span, *slot, || (&reference.identifier, names))
             }
         }
+    }
+
+    fn resolve_cached_global<'a>(
+        &mut self,
+        span: Span,
+        slot: Option<usize>,
+        metadata: impl FnOnce() -> (&'a Identifier, &'a [Identifier]),
+    ) -> Result<RcValue> {
+        let Some(slot) = slot else {
+            let (identifier, names) = metadata();
+            return self.resolve_global(identifier, span, names);
+        };
+        if let Some(Some(value)) = self.cached_globals.get(slot) {
+            return Ok(Rc::clone(value));
+        }
+        let (identifier, names) = metadata();
+        let value = self.resolve_global(identifier, span, names)?;
+        if slot >= self.cached_globals.len() {
+            self.cached_globals.resize_with(slot + 1, || None);
+        }
+        self.cached_globals[slot] = Some(Rc::clone(&value));
+        Ok(value)
     }
 
     fn resolve_reference(
@@ -596,6 +614,15 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                             .map(|ty| ty.annotation.case)
                             .collect(),
                     }));
+                }
+                Implementation::Native(body) => {
+                    let previous = self.active_definition.replace(Rc::clone(&call.function));
+                    let next = body(self, &call.arguments, span);
+                    self.active_definition = previous;
+                    match next?.0 {
+                        Flow::Value(value) => return Ok(value),
+                        Flow::TailCall(next) => call = next,
+                    }
                 }
                 Implementation::User {
                     execution,

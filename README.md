@@ -23,6 +23,7 @@ selamla.
 
 - [Language Features](#language-features)
 - [Installation](#installation)
+- [Native Compiler](#native-compiler-kipc)
 - [Editor Plugins](#editor-plugins)
 - [WASM Playground](#wasm-playground)
 - [Bytecode Cache](#bytecode-cache)
@@ -208,6 +209,36 @@ cargo run --release --bin kip-playground -- --codegen js path/to/file.kip
 
 The `js-modules` target writes `runtime.mjs`, numbered modules for the
 compiled source, and `entry.mjs` to initialize and run them in order.
+
+### Native Compiler (kipc)
+
+`kipc` compiles Kip source to an x86-64 Linux executable. It loads the
+standard prelude and resolves imports at compile time. The executable uses
+the normal Linux system libraries and runs directly.
+
+```bash
+cargo build --locked --release --lib --bin kip --bin kipc
+target/release/kipc -o hello path/to/hello.kip
+./hello
+```
+
+By default `kipc` writes the executable next to the input and uses the
+source stem as its name. Programs keep the source directory as their base
+for source-relative file operations. Add import directories with `-I DIR`,
+skip the automatic prelude with `--no-prelude`, or select diagnostic
+language with `--lang tr|en`. Use `--emit=rust` to inspect generated Rust
+on stdout or write it to a file with `-o`.
+
+The compiler uses the Rust toolchain that built it and a matching link-time
+Kip runtime. An installed compiler can build that runtime once into its local
+cache. Set `KIPC_CACHE_DIR` to select the cache directory. `--runtime PATH`
+(or `KIPC_RUNTIME`) selects a matching `libkip.rlib` or its directory, and
+`KIPC_RUSTC` selects a compatible `rustc`.
+
+```bash
+python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc
+python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
+```
 
 ### Language Server (kip-lsp)
 

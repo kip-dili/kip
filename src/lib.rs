@@ -5,6 +5,8 @@ mod cache;
 pub mod cli;
 mod cli_debug;
 pub mod codegen;
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(kipc_sdk_only)))]
+pub mod compiler;
 pub mod engine;
 pub mod language_server;
 pub mod lexer;
