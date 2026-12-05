@@ -330,7 +330,6 @@ let runtimePreloadRequested = false;
 // Values:
 // - "command": start/exit process model per run
 // - "reactor": reusable `kip_run` entrypoint on a persistent instance
-let workerRuntimeMode = null;
 
 function setRunState(isRunning) {
   runBtn.disabled = isRunning;
@@ -459,12 +458,8 @@ function requestRuntimePreload() {
 }
 
 function handleWorkerMessage(event) {
-  const { type, line, error, runtimeMode } = event.data || {};
+  const { type, line, error } = event.data || {};
   switch (type) {
-    case "preloaded":
-      // Recorded for diagnostics/future UX tuning; execution logic remains worker-driven.
-      workerRuntimeMode = runtimeMode ?? workerRuntimeMode;
-      break;
     case "preload-error":
       console.warn("Playground preload failed:", error ?? "unknown error");
       break;
@@ -572,7 +567,7 @@ async function runKip() {
   }
 
   const worker = ensureWorker();
-  const args = ["kip-playground", "--exec", "/main.kip", "--lang", currentLanguage];
+  const args = ["kip-playground", "--lang", currentLanguage, "--exec", "/main.kip"];
   worker.postMessage({
     type: "run",
     source: sourceEl.value,
@@ -609,7 +604,7 @@ function runCodegen() {
   setCodegenVisible(true);
 
   const worker = ensureWorker();
-  const args = ["kip-playground", "--codegen", "js", "/main.kip", "--lang", currentLanguage];
+  const args = ["kip-playground", "--lang", currentLanguage, "--codegen", "js", "/main.kip"];
   worker.postMessage({
     type: "run",
     source: sourceEl.value,

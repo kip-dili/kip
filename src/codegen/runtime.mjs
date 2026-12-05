@@ -1,0 +1,390 @@
+// Runtime for code emitted by Kip's JavaScript backend.
+const tailCall = Symbol("tail call");
+const closure = Symbol("function");
+const data = Symbol("constructor");
+const activeDefinition = Symbol("active definition");
+const character = Symbol("character");
+const set = Symbol("set");
+const dictionary = Symbol("dictionary");
+
+const construct = (name, type, fields = []) => ({ [data]: true, name, type, fields });
+const boolean = value => construct(value ? "doğru" : "yanlış", "doğruluk");
+const optional = value => value === undefined
+    ? construct("yokluk", "olasılık")
+    : construct("varlığı", "olasılık", [value]);
+const unit = () => construct("bitimlik", "bitim");
+const char = value => ({ [character]: value });
+const list = items => items.reduceRight(
+    (tail, item) => construct("eki", "liste", [item, tail]),
+    construct("boş", "liste"),
+);
+
+function valueKey(value) {
+    if (value?.[data]) {
+        return JSON.stringify([value.name, value.fields.map(valueKey)]);
+    }
+    if (value?.[character] !== undefined) return `CharLit ${JSON.stringify(value[character])}`;
+    if (typeof value === "bigint") return `IntLit ${value}`;
+    if (typeof value === "number") return `FloatLit ${value}`;
+    if (typeof value === "string") return `StrLit ${JSON.stringify(value)}`;
+    if (value?.[set]) return JSON.stringify([...value[set].keys()].sort());
+    if (value?.[dictionary]) return JSON.stringify([...value[dictionary].entries()].map(
+        ([key, entry]) => [key, valueKey(entry[1])],
+    ));
+    return String(value);
+}
+
+function matchesType(type, value) {
+    if (type === null) return true;
+    if (type === "char") return value?.[character] !== undefined;
+    if (type === "function") return value?.[closure] === true;
+    if (typeof type === "string") return typeof value === type;
+    const [name, args] = type;
+    if (value?.[set]) return name === "küme";
+    if (value?.[dictionary]) return name === "sözlük";
+    if (!value?.[data] || value.type !== name) return false;
+    if (value.name === "eki" && args?.length === 1) {
+        return matchesType(args[0], value.fields[0]);
+    }
+    if (value.name === "ikilisi" && args?.length === 2) {
+        return args.every((type, index) => matchesType(type, value.fields[index]));
+    }
+    return true;
+}
+
+function arrange(parameters, args) {
+    const available = new Set(args.keys());
+    const ordered = [];
+    let score = 0;
+    for (const [, expected, type] of parameters) {
+        let best;
+        for (const index of available) {
+            const [value, forms, flexible] = args[index];
+            if (!matchesType(type, value)) continue;
+            const [written] = forms;
+            let penalty;
+            if (expected === written) penalty = 0;
+            else if (forms.includes(expected)) penalty = 2;
+            else if (forms.includes(0) || expected === 8 && written === 1 || expected === 1 && written === 8) penalty = 3;
+            else if (flexible && !(expected === 6 && written === 5)) penalty = 4;
+            else continue;
+            if (best === undefined || penalty < best.penalty) best = { index, penalty };
+        }
+        if (best !== undefined) {
+            score += best.penalty;
+            ordered.push(args[best.index][0]);
+            available.delete(best.index);
+        }
+    }
+    if (available.size !== 0) return undefined;
+    return { score, ordered };
+}
+
+function equal(left, right) {
+    if (left === right) return true;
+    return left?.[character] !== undefined && left[character] === right?.[character];
+}
+
+function match(pattern, value, scope) {
+    switch (pattern[0]) {
+        case 0: return true;
+        case 1:
+            scope.set(pattern[1], value);
+            return true;
+        case 2: return equal(pattern[1], value);
+        case 3: {
+            const [, name, fields] = pattern;
+            if (!value?.[data] || value.name !== name || fields.length !== value.fields.length) return false;
+            const cases = name === "eki" ? [5, 2] : name === "ikilisi" ? [6, 0] : [];
+            const paired = cases.length === fields.length
+                ? arrange(cases.map(expected => [null, expected, null]), fields.map(([pat, argCase]) => [pat, [argCase]]))
+                : null;
+            const patterns = paired?.ordered ?? fields.map(([pattern]) => pattern);
+            return patterns.every((pattern, index) => match(pattern, value.fields[index], scope));
+        }
+        case 4: {
+            for (const part of pattern[1]) {
+                if (!value?.[data] || value.name !== "eki" || !match(part, value.fields[0], scope)) return false;
+                value = value.fields[1];
+            }
+            return value?.[data] === true && value.name === "boş";
+        }
+        default: throw new TypeError("Invalid Kip pattern");
+    }
+}
+
+function formatFloat(value) {
+    if (!Number.isFinite(value)) return String(value);
+    if (Object.is(value, -0)) return "-0.0";
+    if (value !== 0 && (Math.abs(value) < 0.1 || Math.abs(value) >= 1e7)) {
+        const [coefficient, exponent] = value.toExponential().split("e");
+        return `${coefficient.includes(".") ? coefficient : coefficient + ".0"}e${Number(exponent)}`;
+    }
+    return Number.isInteger(value) ? `${value}.0` : String(value);
+}
+
+function divFloor(left, right) {
+    if (right === 0n) return 0n;
+    const truncated = left / right;
+    return (left < 0n) !== (right < 0n) && left % right !== 0n ? truncated - 1n : truncated;
+}
+
+export async function createRuntime(entry) {
+    const node = typeof process !== "undefined" && Boolean(process.versions?.node);
+    const fs = node ? await import("node:fs") : null;
+    const path = node ? await import("node:path") : null;
+    const definitions = new Map();
+    const globals = new Map();
+    const options = { file: null, globals, list, char };
+    let readline;
+    let pipedInput;
+    let seed = node && process.env.KIP_RANDOM_SEED !== undefined
+        ? Number(process.env.KIP_RANDOM_SEED) >>> 0
+        : typeof globalThis.__kip_random_seed === "number" ? globalThis.__kip_random_seed >>> 0 : undefined;
+
+    async function readLine() {
+        if (!node) {
+            if (typeof globalThis.__kip_read_line === "function") return await globalThis.__kip_read_line();
+            return globalThis.prompt?.("Input:") ?? "";
+        }
+        if (!process.stdin.isTTY) {
+            pipedInput ??= fs.readFileSync(0, "utf8").split("\n").values();
+            return pipedInput.next().value ?? "";
+        }
+        if (readline === undefined) {
+            const { createInterface } = await import("node:readline");
+            const source = createInterface({ input: process.stdin, crlfDelay: Infinity });
+            readline = { source, lines: source[Symbol.asyncIterator]() };
+        }
+        return (await readline.lines.next()).value ?? "";
+    }
+
+    function readFile(name) {
+        if (!node) return undefined;
+        if (path.isAbsolute(name)) {
+            try { return fs.readFileSync(name, "utf8"); } catch { return undefined; }
+        }
+        let directory = options.file ? path.dirname(options.file) : process.cwd();
+        for (;;) {
+            try {
+                return fs.readFileSync(path.resolve(directory, name), "utf8");
+            } catch {
+                const parent = path.dirname(directory);
+                if (parent === directory) return undefined;
+                directory = parent;
+            }
+        }
+    }
+
+    function writeFile(name, content) {
+        if (!node) return false;
+        const directory = options.file ? path.dirname(options.file) : process.cwd();
+        try {
+            fs.writeFileSync(path.resolve(directory, name), content, "utf8");
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function write(value) {
+        const printed = typeof value === "number" ? formatFloat(value)
+            : value?.[character] ?? String(value);
+        if (!node && typeof globalThis.__kip_write === "function") {
+            globalThis.__kip_write(printed);
+        } else {
+            console.log(printed);
+        }
+    }
+
+    async function primitive(name, args) {
+        const [a, b, c] = args;
+        switch (name) {
+            case "yaz":
+                if (args.length === 2) return boolean(writeFile(a, b));
+                write(a);
+                return unit();
+            case "oku": return args.length === 0 ? await readLine() : optional(readFile(a));
+            case "argüman-oku": return list(node ? [entry, ...process.argv.slice(2)] : []);
+            case "çevreden-oku": return optional(node ? process.env[a] : undefined);
+            case "dur": return unit();
+            case "sayı-çek": {
+                if (seed === undefined) seed = Math.floor(Math.random() * 4294967296);
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                const [low, high] = a <= b ? [a, b] : [b, a];
+                return low + BigInt(seed) % (high - low + 1n);
+            }
+            case "toplam": return a + b;
+            case "fark": return a - b;
+            case "çarpım": return a * b;
+            case "bölüm": return typeof a === "bigint" ? divFloor(a, b) : b === 0 ? 0 : a / b;
+            case "kalan": return typeof a === "bigint"
+                ? b === 0n ? 0n : a - divFloor(a, b) * b
+                : b === 0 ? 0 : a - Math.floor(a / b) * b;
+            case "eşitlik": return boolean(equal(a, b));
+            case "küçüklük": return boolean(a < b);
+            case "büyüklük": return boolean(a > b);
+            case "küçük-eşitlik": return boolean(a <= b);
+            case "büyük-eşitlik": return boolean(a >= b);
+            case "karekök": return Math.sqrt(a);
+            case "taban": return BigInt(Math.floor(a));
+            case "tavan": return BigInt(Math.ceil(a));
+            case "uzunluk": return BigInt([...a].length);
+            case "ters": return [...a].reverse().join("");
+            case "son": return optional(a ? char([...a].at(-1)) : undefined);
+            case "boşluk": return boolean(a.length === 0);
+            case "öğe": {
+                const letter = b >= 0n ? [...a][Number(b)] : undefined;
+                return optional(letter === undefined ? undefined : char(letter));
+            }
+            case "alış": return [...a].slice(0, Number(b < 0n ? 0n : b)).join("");
+            case "bırakış": return [...a].slice(Number(b < 0n ? 0n : b)).join("");
+            case "satırlar": {
+                if (a === "") return list([]);
+                const lines = a.split("\n");
+                if (lines.at(-1) === "") lines.pop();
+                return list(lines);
+            }
+            case "kelimeler": return list(a.trim() ? a.trim().split(/\s+/u) : []);
+            case "büyük-hal": return a.toUpperCase();
+            case "küçük-hal": return a.toLowerCase();
+            case "tam-sayı-hal": return a?.[character] !== undefined
+                ? BigInt(a[character].codePointAt(0))
+                : optional(/^-?\d+$/u.test(a.trim()) ? BigInt(a.trim()) : undefined);
+            case "ondalık-sayı-hal": {
+                if (typeof a === "bigint") return Number(a);
+                const input = a.trim();
+                return optional(input !== "" && !Number.isNaN(Number(input)) ? Number(input) : undefined);
+            }
+            case "karakter-hal":
+                return optional(a >= 0n && a <= 0x10ffffn && !(a >= 0xd800n && a <= 0xdfffn)
+                    ? char(String.fromCodePoint(Number(a))) : undefined);
+            case "dizge-hal": return typeof a === "number" ? formatFloat(a) : a?.[character] ?? String(a);
+            case "büyük": return char([...a[character].toUpperCase()][0]);
+            case "küçük": return char([...a[character].toLowerCase()][0]);
+            case "harflik": return boolean(/^\p{L}$/u.test(a[character]));
+            case "rakamlık": return boolean(/^\d$/u.test(a[character]));
+            case "harf-rakamlık": return boolean(/^[\p{L}\p{N}]$/u.test(a[character]));
+            case "büyük-harflik": return boolean(/^\p{Uppercase}$/u.test(a[character]));
+            case "küçük-harflik": return boolean(/^\p{Lowercase}$/u.test(a[character]));
+            case "boşlukluk": return boolean(/^\s$/u.test(a[character]));
+            case "boş-küme": return { [set]: new Map() };
+            case "boş-sözlük": return { [dictionary]: new Map() };
+            case "boyut": return BigInt((a[set] ?? a[dictionary]).size);
+            case "ek":
+                return a[set] ? { [set]: new Map(a[set]).set(valueKey(b), b) }
+                    : { [dictionary]: new Map(a[dictionary]).set(valueKey(b), [b, c]) };
+            case "çıkarılmış": {
+                const field = a[set] ? set : dictionary;
+                const copy = new Map(a[field]);
+                copy.delete(valueKey(b));
+                return { [field]: copy };
+            }
+            case "üyelik": return boolean(a[set].has(valueKey(b)));
+            case "karşılık": return optional(a[dictionary].get(valueKey(b))?.[1]);
+            case "birleşim": {
+                if (typeof a === "string") return a + b;
+                if (a[set]) return { [set]: new Map([...a[set], ...b[set]]) };
+                const left = [...a[dictionary]].filter(([key]) => !b[dictionary].has(key));
+                return { [dictionary]: new Map([...left, ...b[dictionary]]) };
+            }
+            case "liste-hal":
+                return a[set] ? list([...a[set]].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, v]) => v))
+                    : list([...a[dictionary].values()].map(fields => construct("ikilisi", "çift", fields)));
+            default: throw new TypeError(`Unknown Kip primitive: ${name}`);
+        }
+    }
+
+    function register(name, definition) {
+        if (!definitions.has(name)) definitions.set(name, []);
+        definitions.get(name).unshift({ name, ...definition });
+    }
+
+    function resolve(scope, names) {
+        for (const name of names) {
+            if (scope.has(name)) return scope.get(name);
+        }
+        const overloads = [];
+        for (const name of names) {
+            if (globals.has(name)) {
+                if (overloads.length === 0) return globals.get(name);
+                break;
+            }
+            const candidates = definitions.get(name) ?? [];
+            overloads.push(...candidates.filter(definition => definition.primitive));
+            overloads.push(...candidates.filter(definition => !definition.primitive));
+        }
+        if (overloads.length === 0) throw new ReferenceError(`Unknown Kip name: ${names[0]}`);
+        const preferred = overloads.indexOf(scope.get(activeDefinition));
+        if (preferred > 0) overloads.unshift(...overloads.splice(preferred, 1));
+        return { [closure]: true, overloads, applied: [] };
+    }
+
+    function call(value, args) {
+        if (!value?.[closure]) throw new TypeError("Expected a Kip function");
+        const applied = [...value.applied, ...args];
+        let best;
+        const partial = [];
+        for (const definition of value.overloads) {
+            if (definition.parameters.length < applied.length) continue;
+            let ordered = arrange(definition.parameters, applied);
+            if (ordered === undefined && definition.type !== undefined
+                && definition.parameters.length === applied.length
+                && definition.parameters.every(([, , type], index) => matchesType(type, applied[index][0]))) {
+                ordered = { score: 8, ordered: applied.map(([value]) => value) };
+            }
+            if (ordered === undefined) continue;
+            if (definition.parameters.length === applied.length) {
+                if (best === undefined || ordered.score < best.score) {
+                    best = { [tailCall]: true, definition, args: ordered.ordered, score: ordered.score };
+                }
+            } else {
+                partial.push(definition);
+            }
+        }
+        if (best !== undefined) return best;
+        if (partial.length > 0) return { [closure]: true, overloads: partial, applied };
+        throw new TypeError(`No matching overload for ${value.overloads[0].name}`);
+    }
+
+    async function force(value) {
+        value = await value;
+        while (value?.[tailCall]) {
+            const { definition, args } = value;
+            const { name, parameters } = definition;
+            if (definition.primitive) return await primitive(name, args);
+            if (definition.type !== undefined) return construct(name, definition.type, args);
+            const environment = new Map(parameters.map(([name], index) => [name, args[index]]));
+            environment.set(activeDefinition, definition);
+            value = await definition.body(environment);
+        }
+        return value;
+    }
+
+    Object.assign(options, {
+        resolve, call, force,
+        isBound(scope, names) { return scope !== globals && names.some(name => scope.has(name)); },
+        reference(scope, names, defer) {
+            const value = resolve(scope, names);
+            return value?.[closure] && value.overloads.some(item =>
+                item.parameters.length === 0 && (!defer || item.type !== undefined))
+                ? call(value, []) : value;
+        },
+        define(name, parameters, body) { register(name, { parameters, body }); },
+        primitive(name, parameters) { register(name, { parameters, primitive: true }); },
+        constructor(name, type, parameters) { register(name, { parameters, type }); },
+        async choose(scope, subject, clauses) {
+            for (const [pattern, body] of clauses) {
+                const environment = new Map(scope);
+                if (match(pattern, subject, environment)) return await body(environment);
+            }
+            throw new TypeError("Kip pattern match is not exhaustive");
+        },
+        sequence(scope, name, value, next) {
+            return next(name === null ? scope : new Map(scope).set(name, value));
+        },
+        bindingError() { throw new TypeError("Kip binding requires a continuation"); },
+        close() { readline?.source.close(); },
+    });
+    return options;
+}

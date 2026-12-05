@@ -11,7 +11,7 @@ Visual Studio Code support for the Kip programming language, powered by `kip-lsp
 - Basic completions (identifier/type/function suggestions)
 
 ## Requirements
-- Install `kip-lsp`. The extension auto-detects common install paths (`~/.local/bin`, `~/.cabal/bin`, `~/.stack/bin`), or you can set `kip.languageServerPath` explicitly.
+- Install `kip-lsp`. The extension looks in `~/.cargo/bin` and `~/.local/bin`. You can also set `kip.languageServerPath` explicitly.
 
 ## Setup
 If Visual Studio Code cannot find `kip-lsp`, set this in your user settings:

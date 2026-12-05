@@ -47,9 +47,8 @@ type KipToken = {
 function detectCommonKipLspPath(): string | undefined {
   const home = os.homedir();
   const candidates = [
-    path.join(home, ".local", "bin", "kip-lsp"),  // stack install
-    path.join(home, ".cabal", "bin", "kip-lsp"),  // cabal install
-    path.join(home, ".stack", "bin", "kip-lsp"),  // some stack setups
+    path.join(home, ".cargo", "bin", "kip-lsp"),
+    path.join(home, ".local", "bin", "kip-lsp"),
   ];
   for (const candidate of candidates) {
     try {

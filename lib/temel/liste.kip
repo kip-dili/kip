@@ -81,7 +81,7 @@ Girdi listesinin uzunluğu korunur; sadece öğe tipi dönüşebilir (a -> b).
 Listeyi soldan katlayarak tek bir sonuç üretir (foldl).
 Örnek kullanım: ([1, 2, 3]'ün farkla 0'dan soldan-katlanışı)
 *)
-(bu b listesinin) (iş a'nın b'nin b'siyle) (birikim a'sından) (soldan-katlanış a'sı),
+(bu b listesinin) (iş a'nın b'nin a'sıyla) (birikim a'sından) (soldan-katlanış a'sı),
   bu boşsa,
     birikim;
   ilkin devama ekiyse,
