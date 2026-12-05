@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Case, Clause, Expression, ExpressionKind, Identifier, Pattern, PatternKind, Statement, Type,
-    TypeKind,
+    Case, Clause, Expression, ExpressionKind, Identifier, Pattern, PatternKind, PrimitiveType,
+    Statement, Type, TypeKind,
 };
 use crate::engine::SourceStatement;
 use crate::names::{infinitive_stem, reference_names};
@@ -24,6 +24,10 @@ enum Plan {
     Append,
     Reverse {
         append: DefinitionId,
+    },
+    CapturedFilter {
+        predicate: usize,
+        head_first: bool,
     },
     Filter {
         site: usize,
@@ -48,6 +52,7 @@ impl ListRegions {
         units: &[&SourceStatement],
         catalog: &Catalog<'_>,
         layouts: &Layouts,
+        predicate_units: &BTreeSet<usize>,
     ) -> Self {
         let mut plans: BTreeMap<_, _> = units
             .iter()
@@ -74,13 +79,38 @@ impl ListRegions {
             Plan::Reverse { append } => appends.contains(append),
             _ => true,
         });
+        // The wrapper proof uses a separately certified filter and the
+        // exact scalar entry emitted for its saved callback.
+        if !predicate_units.is_empty() {
+            let fusions: Vec<_> = units
+                .iter()
+                .enumerate()
+                .filter_map(|(unit, source)| {
+                    let id = DefinitionId {
+                        unit,
+                        constructor: None,
+                    };
+                    let proof = Analysis {
+                        catalog,
+                        layouts,
+                        id,
+                        epoch: units.len(),
+                    };
+                    Some((
+                        id,
+                        proof.captured_filter(&source.statement, &plans, predicate_units)?,
+                    ))
+                })
+                .collect();
+            plans.extend(fusions);
+        }
         Self(plans)
     }
 
     pub(super) fn arity(&self, id: DefinitionId) -> Option<usize> {
         self.0.get(&id).map(|plan| match plan {
             Plan::Reverse { .. } => 1,
-            Plan::Append | Plan::Filter { .. } => 2,
+            Plan::Append | Plan::Filter { .. } | Plan::CapturedFilter { .. } => 2,
         })
     }
 
@@ -108,8 +138,13 @@ impl ListRegions {
             && reachable
                 .iter()
                 .any(|id| matches!(self.0.get(id), Some(Plan::Filter { .. })));
+        let fuse_predicates = reachable
+            .iter()
+            .any(|id| matches!(self.0.get(id), Some(Plan::CapturedFilter { .. })));
         if stage_predicates {
             emit_predicate_selection(out, &predicates);
+        }
+        if stage_predicates || fuse_predicates {
             emit_small_integer_filter(out);
         }
         writeln!(
@@ -167,6 +202,25 @@ fn rebuild_certified_list<'a>(heads: impl IntoIterator<Item = &'a Datum, IntoIte
     let (heads, _) = certified_list_spine(list)?;
     Some(heads.into_iter().fold(Datum::C{NIL}, |tail, head| Datum::C{CONS}(Rc::new([head.clone(), tail]))))
 ").unwrap();
+                }
+                Plan::CapturedFilter {
+                    predicate,
+                    head_first,
+                } => {
+                    let order = if *head_first {
+                        "head, captured"
+                    } else {
+                        "captured, head"
+                    };
+                    writeln!(
+                        out,
+                        r"    let Datum::Integer(captured) = other else {{ return None; }};
+    filter_small_integers(list, |head| {{
+        let [first, second] = [{order}];
+        direct_scalar::scalar_{predicate}(first.clone(), second.clone())
+    }})",
+                    )
+                    .unwrap();
                 }
                 Plan::Filter {
                     site,
@@ -236,7 +290,7 @@ fn rebuild_certified_list<'a>(heads: impl IntoIterator<Item = &'a Datum, IntoIte
             }
             out.push_str("}\n");
         }
-        stage_predicates
+        stage_predicates || fuse_predicates
     }
 }
 
@@ -422,6 +476,97 @@ impl Analysis<'_> {
         }
     }
 
+    fn captured_filter(
+        &self,
+        statement: &Statement,
+        plans: &BTreeMap<DefinitionId, Plan>,
+        predicate_units: &BTreeSet<usize>,
+    ) -> Option<Plan> {
+        let Statement::Function {
+            parameters,
+            clauses,
+            infinitive: false,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let [list, captured] = parameters.as_slice() else {
+            return None;
+        };
+        if !list_element(&list.ty).is_some_and(is_integer)
+            || !is_integer(&captured.ty)
+            || list.name.identifier == captured.name.identifier
+        {
+            return None;
+        }
+        let [outer] = clauses.as_slice() else {
+            return None;
+        };
+        if !matches!(outer.pattern.kind, PatternKind::Wildcard) {
+            return None;
+        }
+        let locals = Locals::from([
+            (&list.name.identifier, Role::List),
+            (&captured.name.identifier, Role::Other),
+        ]);
+        let (filter, arguments) = application(&outer.body)?;
+        let [first, second] = arguments else {
+            return None;
+        };
+        let (partial, shapes, desired) = if local(first, &locals) == Some(Role::List) {
+            (second, [Shape::List, Shape::Callable], [0, 1])
+        } else if local(second, &locals) == Some(Role::List) {
+            (first, [Shape::Callable, Shape::List], [1, 0])
+        } else {
+            return None;
+        };
+        let filter = self.resolve(filter, arguments, &locals, &shapes, &desired)?;
+        let Plan::Filter {
+            syntax: head_syntax,
+            ..
+        } = plans.get(&filter)?
+        else {
+            return None;
+        };
+        let (callee, arguments) = application(partial)?;
+        let [capture] = arguments else {
+            return None;
+        };
+        if local(capture, &locals) != Some(Role::Other) {
+            return None;
+        }
+        let Leaf::Partial { candidates } =
+            self.plan(callee, arguments, &locals, &[Shape::Integer])?
+        else {
+            return None;
+        };
+        // A partial preserves only higher-arity candidates, so a bare read
+        // of the saved callback cannot run a zero-argument overload.
+        let capture_syntax =
+            ArgumentSyntax::from_expression(capture, |name| locals.contains_key(name));
+        let supplied = [capture_syntax, *head_syntax];
+        let Leaf::Direct { id, order } =
+            plan_known(self.catalog, &candidates, &supplied, |id, domain, _| {
+                Shape::Integer.compatible(self.catalog.definition(id).domains[domain])
+            })?
+        else {
+            return None;
+        };
+        if id.constructor.is_some() || !predicate_units.contains(&id.unit) {
+            return None;
+        }
+        let head_first = match order.as_slice() {
+            [0, 1] => false,
+            [1, 0] => true,
+            _ => return None,
+        };
+        Some(Plan::CapturedFilter {
+            predicate: id.unit,
+            head_first,
+        })
+    }
+
     fn reverse(
         &self,
         empty: &Clause,
@@ -572,6 +717,19 @@ impl Analysis<'_> {
         shapes: &[Shape],
         desired: &[usize],
     ) -> Option<DefinitionId> {
+        let Leaf::Direct { id, order } = self.plan(callee, args, locals, shapes)? else {
+            return None;
+        };
+        (order == desired).then_some(id)
+    }
+
+    fn plan(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+        locals: &Locals<'_>,
+        shapes: &[Shape],
+    ) -> Option<Leaf> {
         if !matches!(callee.kind, ExpressionKind::Reference { .. })
             || local(callee, locals).is_some()
         {
@@ -588,14 +746,9 @@ impl Analysis<'_> {
                 ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name))
             })
             .collect();
-        let Leaf::Direct { id, order } =
-            plan_known(self.catalog, &candidates, &syntax, |id, domain, arg| {
-                shapes[arg].compatible(self.catalog.definition(id).domains[domain])
-            })?
-        else {
-            return None;
-        };
-        (order == desired).then_some(id)
+        plan_known(self.catalog, &candidates, &syntax, |id, domain, arg| {
+            shapes[arg].compatible(self.catalog.definition(id).domains[domain])
+        })
     }
 }
 
@@ -603,6 +756,7 @@ impl Analysis<'_> {
 enum Shape {
     List,
     Callable,
+    Integer,
     Ordinary,
 }
 
@@ -610,14 +764,15 @@ impl Shape {
     fn compatible(self, domain: &Type) -> Option<bool> {
         match &domain.kind {
             TypeKind::Variable(_) | TypeKind::Rigid(_) => Some(true),
-            TypeKind::Primitive(_) => match self {
+            TypeKind::Primitive(kind) => match self {
                 Self::List | Self::Callable => Some(false),
+                Self::Integer => Some(*kind == PrimitiveType::Integer),
                 Self::Ordinary => None,
             },
             TypeKind::Function(..) => Some(matches!(self, Self::Callable)),
             TypeKind::Named(name) => match self {
                 Self::List => Some(name.matches(&Identifier::simple("liste"))),
-                Self::Callable => Some(false),
+                Self::Callable | Self::Integer => Some(false),
                 Self::Ordinary => None,
             },
             TypeKind::Application(head, parts) => {
@@ -635,7 +790,7 @@ impl Shape {
                         }
                         _ => Some(true),
                     },
-                    Self::Callable => Some(true),
+                    Self::Callable | Self::Integer => Some(true),
                     Self::Ordinary if matches!(parts.len(), 1 | 2) => None,
                     Self::Ordinary => Some(true),
                 }
@@ -701,15 +856,23 @@ fn zero_pattern(pattern: &Pattern, spelling: &str) -> bool {
 }
 
 fn generic_list(ty: &Type) -> bool {
+    list_element(ty)
+        .is_some_and(|element| matches!(element.kind, TypeKind::Variable(_) | TypeKind::Rigid(_)))
+}
+
+fn list_element(ty: &Type) -> Option<&Type> {
     let TypeKind::Application(head, elements) = &ty.kind else {
-        return false;
+        return None;
     };
     let TypeKind::Named(name) = &head.kind else {
-        return false;
+        return None;
     };
     let [element] = elements.as_slice() else {
-        return false;
+        return None;
     };
-    *name == Identifier::simple("liste")
-        && matches!(element.kind, TypeKind::Variable(_) | TypeKind::Rigid(_))
+    (*name == Identifier::simple("liste")).then_some(element)
+}
+
+fn is_integer(ty: &Type) -> bool {
+    matches!(ty.kind, TypeKind::Primitive(PrimitiveType::Integer))
 }

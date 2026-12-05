@@ -72,7 +72,7 @@ pub(in crate::compiler) fn rust(
     let catalog = Catalog::new(&units);
     let layouts = Layouts::collect(&units);
     let membership = MembershipRegions::analyze(&units, &catalog, &layouts);
-    let list_regions = ListRegions::analyze(&units, &catalog, &layouts);
+    let list_regions = ListRegions::analyze(&units, &catalog, &layouts, &scalar_predicates);
     let mut compiler = Compiler {
         units: &units,
         catalog,
