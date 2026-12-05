@@ -139,8 +139,17 @@ fn compile(options: &Options) -> Result<()> {
     let rust = if options.format == Format::TypedRust {
         standalone::rust(&prelude, &input)?
     } else {
+        let prelude_count = prelude.len();
         prelude.extend(input);
-        emit::standalone_rust(&prelude, &options.input, options.language)
+        let reachable = emit::reachable_names(&prelude);
+        let typed = standalone::specializations(&prelude, prelude_count, &reachable);
+        emit::standalone_rust(
+            &prelude,
+            &options.input,
+            options.language,
+            &reachable,
+            typed.as_ref(),
+        )
     };
     if options.format != Format::Executable && options.output.is_none() {
         io::stdout().lock().write_all(rust.as_bytes())?;

@@ -560,7 +560,7 @@ fn embeds(ty: &Type, owner: &Identifier) -> bool {
     }
 }
 
-fn function_name(unit: usize, name: &Identifier) -> String {
+pub(super) fn function_name(unit: usize, name: &Identifier) -> String {
     let spelling: String = name
         .to_string()
         .chars()

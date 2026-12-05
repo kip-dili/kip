@@ -54,6 +54,7 @@ pub fn arguments<const N: usize>(values: [CompiledArgument; N]) -> Arguments {
 }
 
 pub trait Machine {
+    fn definitions_sealed(&self) -> bool;
     fn global(
         &mut self,
         metadata: fn() -> &'static [Identifier],
@@ -66,6 +67,10 @@ pub trait Machine {
 }
 
 impl<I: BufRead, O: Write> Machine for Runtime<I, O> {
+    fn definitions_sealed(&self) -> bool {
+        self.definitions_sealed
+    }
+
     fn global(
         &mut self,
         metadata: fn() -> &'static [Identifier],
@@ -215,6 +220,10 @@ pub fn literal(value: Literal) -> ValueRef {
     literal_value(value)
 }
 
+pub fn truth(value: bool) -> ValueRef {
+    super::primitives::boolean(value)
+}
+
 pub fn make_list(items: Vec<ValueRef>) -> ValueRef {
     list(items)
 }
@@ -306,6 +315,10 @@ impl Program {
     pub fn invalidate_globals(&mut self) {
         // Preserve the cache invalidation of a pruned declaration.
         self.runtime.cached_globals.clear();
+    }
+
+    pub fn seal_definitions(&mut self) {
+        self.runtime.definitions_sealed = true;
     }
 
     pub fn primitive(&mut self, name: Identifier, arguments: Vec<Type>) {

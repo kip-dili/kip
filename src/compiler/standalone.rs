@@ -1,64 +1,23 @@
 //! Emit typed Rust for the subset whose Kip operations can be lowered directly.
+mod certify;
 mod emit;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::ast::{Identifier, Statement};
+use crate::ast::{Identifier, PrimitiveType, Statement, TypeKind};
 use crate::engine::{BUILTIN_ROOT, SourceStatement};
+use crate::runtime::emit::Specializations;
 use crate::typecheck::{Checked, Checker, ResolvedCall};
+
+use certify::ScalarResult;
 
 use super::Result;
 
 pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<String> {
     let units: Vec<_> = prelude.iter().chain(input).collect();
-    let mut checker = Checker::default();
-    let mut checked = Vec::with_capacity(units.len());
-    for (offset, group) in [(0, prelude), (prelude.len(), input)] {
-        for (index, unit) in group.iter().enumerate() {
-            checker.predeclare_unit(offset + index, &unit.statement);
-        }
-        for (index, unit) in group.iter().enumerate() {
-            checked.push(checker.check_unit(offset + index, &unit.statement)?);
-        }
-    }
-    let calls = checked
-        .iter()
-        .flat_map(|statement| statement.calls.iter())
-        .map(|call| (call.site, call))
-        .collect();
-    let mut compiler = Emitter {
-        units: &units,
-        checked: &checked,
-        calls,
-        types: HashMap::new(),
-        constructors: HashMap::new(),
-        values: HashMap::new(),
-        pending: BTreeSet::new(),
-        emitted: BTreeSet::new(),
-        next_local: 0,
-    };
-    for (id, unit) in units.iter().enumerate() {
-        if let Statement::Type {
-            name, constructors, ..
-        } = &unit.statement
-        {
-            compiler.types.insert(name.identifier.clone(), id);
-            for (variant, constructor) in constructors.iter().enumerate() {
-                compiler
-                    .constructors
-                    .insert(constructor.name.identifier.clone(), (id, variant));
-            }
-        }
-        if let Statement::Value { name, .. } = &unit.statement
-            && compiler
-                .values
-                .insert(name.identifier.clone(), id)
-                .is_some()
-        {
-            return Err(unsupported(format!("redefined value {}", name.identifier)));
-        }
-    }
+    let checked = elaborate(prelude, input)?;
+    let mut compiler = Emitter::new(&units, &checked, true)?;
 
     let mut main = String::from("fn main() {\n");
     for (id, unit) in units.iter().enumerate() {
@@ -97,13 +56,85 @@ pub(super) fn rust(prelude: &[SourceStatement], input: &[SourceStatement]) -> Re
     output.push_str("\n}\nuse integer::Integer;\nmod support {\n");
     output.push_str(include_str!("standalone/support.rs"));
     output.push_str("\n}\nuse support::{List, read_text};\n");
-    while let Some(id) = compiler.pending.pop_first() {
-        if compiler.emitted.insert(id) {
-            output.push_str(&compiler.definition(id)?);
-        }
-    }
+    compiler.emit_pending(&mut output)?;
     output.push_str(&main);
     Ok(output)
+}
+
+fn elaborate(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<Vec<Checked>> {
+    let mut checker = Checker::default();
+    let mut checked = Vec::with_capacity(prelude.len() + input.len());
+    for (offset, group) in [(0, prelude), (prelude.len(), input)] {
+        for (index, unit) in group.iter().enumerate() {
+            checker.predeclare_unit(offset + index, &unit.statement);
+        }
+        for (index, unit) in group.iter().enumerate() {
+            checked.push(checker.check_unit(offset + index, &unit.statement)?);
+        }
+    }
+    Ok(checked)
+}
+
+pub(super) fn specializations(
+    units: &[SourceStatement],
+    prelude_count: usize,
+    reachable: &HashSet<Identifier>,
+) -> Option<Specializations> {
+    if !units.iter().any(|unit| {
+        matches!(&unit.statement, Statement::Function { name, parameters, infinitive: false, .. }
+            if reachable.contains(&name.identifier) && !parameters.is_empty() && parameters.iter().all(|p| matches!(p.ty.kind, TypeKind::Primitive(PrimitiveType::Integer))))
+    }) {
+        return None;
+    }
+    let (prelude, input) = units.split_at(prelude_count);
+    let checked = elaborate(prelude, input).ok()?;
+    let units: Vec<_> = units.iter().collect();
+    let mut emitter = Emitter::new(&units, &checked, false).ok()?;
+    let functions = certify::functions(&units, &checked, &emitter.calls);
+    let mut bodies = BTreeSet::new();
+    let mut source = String::from(
+        "#[allow(unused_variables, irrefutable_let_patterns)]\nmod specialized {\n\
+         use crate::{ast::Literal, integer::Integer, runtime::{Value, native::{ValueRef, literal, truth}}};\n",
+    );
+    for (id, result) in functions {
+        let Statement::Function {
+            name, parameters, ..
+        } = &units[id].statement
+        else {
+            unreachable!("certificate is issued for a function");
+        };
+        if !reachable.contains(&name.identifier) {
+            continue;
+        }
+        bodies.insert(id);
+        emitter.pending.insert(id);
+        let args: Vec<_> = (0..parameters.len())
+            .map(|index| format!("arg_{index}"))
+            .collect();
+        let bindings = args.join(", ");
+        writeln!(source, "pub(super) fn try_{id}(args: &[ValueRef]) -> Option<ValueRef> {{\nlet [{bindings}] = args else {{ return None; }};").unwrap();
+        for arg in &args {
+            writeln!(source, "let Value::Literal(Literal::Integer({arg})) = {arg}.as_ref() else {{ return None; }};").unwrap();
+        }
+        let arguments = args
+            .iter()
+            .map(|arg| format!("{arg}.clone()"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let function = emit::function_name(id, &name.identifier);
+        writeln!(source, "let answer = {function}(\"\", {arguments});").unwrap();
+        let wrap = match result {
+            ScalarResult::Integer => "literal(Literal::Integer(answer))",
+            ScalarResult::Boolean => "truth(answer)",
+        };
+        writeln!(source, "Some({wrap})\n}}").unwrap();
+    }
+    if bodies.is_empty() {
+        return None;
+    }
+    emitter.emit_pending(&mut source).ok()?;
+    source.push_str("}\n");
+    Some(Specializations { source, bodies })
 }
 
 struct Emitter<'a> {
@@ -116,6 +147,59 @@ struct Emitter<'a> {
     pending: BTreeSet<usize>,
     emitted: BTreeSet<usize>,
     next_local: usize,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(
+        units: &'a [&'a SourceStatement],
+        checked: &'a [Checked],
+        strict_values: bool,
+    ) -> Result<Self> {
+        let mut emitter = Self {
+            units,
+            checked,
+            calls: checked
+                .iter()
+                .flat_map(|unit| &unit.calls)
+                .map(|call| (call.site, call))
+                .collect(),
+            types: HashMap::new(),
+            constructors: HashMap::new(),
+            values: HashMap::new(),
+            pending: BTreeSet::new(),
+            emitted: BTreeSet::new(),
+            next_local: 0,
+        };
+        for (id, unit) in units.iter().enumerate() {
+            if let Statement::Type {
+                name, constructors, ..
+            } = &unit.statement
+            {
+                emitter.types.insert(name.identifier.clone(), id);
+                for (variant, constructor) in constructors.iter().enumerate() {
+                    emitter
+                        .constructors
+                        .insert(constructor.name.identifier.clone(), (id, variant));
+                }
+            }
+            if let Statement::Value { name, .. } = &unit.statement
+                && emitter.values.insert(name.identifier.clone(), id).is_some()
+                && strict_values
+            {
+                return Err(unsupported(format!("redefined value {}", name.identifier)));
+            }
+        }
+        Ok(emitter)
+    }
+
+    fn emit_pending(&mut self, output: &mut String) -> Result<()> {
+        while let Some(id) = self.pending.pop_first() {
+            if self.emitted.insert(id) {
+                output.push_str(&self.definition(id)?);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn unsupported(message: impl std::fmt::Display) -> Box<dyn std::error::Error> {

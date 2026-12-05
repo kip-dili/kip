@@ -384,7 +384,7 @@ fn unit() -> RcValue {
     constructed("bitimlik", "bitim", Vec::new())
 }
 
-fn boolean(value: bool) -> RcValue {
+pub(super) fn boolean(value: bool) -> RcValue {
     constructed(
         if value { "doğru" } else { "yanlış" },
         "doğruluk",

@@ -234,6 +234,10 @@ Rust source that `kipc` uses to build executables. The generated source
 builds with `rustc` and the Rust standard library. Imports and type checking
 run in `kipc` before emission.
 
+`kipc` generates typed bodies for pure scalar functions when the compiler can
+verify their argument order, overload choices, and result type. These bodies
+run after the program finishes registering definitions.
+
 ```bash
 target/release/kipc --emit=standalone-rust -o dpll.rs tests/succeed/dpll.kip
 rustc --edition=2024 -O dpll.rs -o dpll
@@ -249,6 +253,7 @@ subset of Kip, including the DPLL solver, to typed Rust calls and closures.
 ```bash
 python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc
 python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc --mode standalone
+python3 benchmarks/native/specialization.py --interpreter target/release/kip --compiler target/release/kipc
 python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
 python3 benchmarks/native/standalone.py --kipc target/release/kipc --warm-compiles 3
 ```

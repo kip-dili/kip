@@ -293,6 +293,8 @@ pub struct Runtime<I, O> {
     definitions: HashMap<Identifier, Vec<Rc<Definition>>>,
     #[cfg(kip_frontend)]
     global_sites: usize,
+    #[cfg(not(kip_frontend))]
+    definitions_sealed: bool,
     cached_globals: Vec<Option<RcValue>>,
     active_definition: Option<Rc<Definition>>,
     pub current_file: Option<PathBuf>,
@@ -313,6 +315,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             definitions: HashMap::new(),
             #[cfg(kip_frontend)]
             global_sites: 0,
+            #[cfg(not(kip_frontend))]
+            definitions_sealed: false,
             cached_globals: Vec::new(),
             active_definition: None,
             current_file: None,
@@ -810,23 +814,12 @@ fn select_call(
                 span,
             }));
         }
-        let score = arrange_arguments(&option.arguments, &supplied, order).or_else(|| {
-            if exact
-                && matches!(option.implementation, Implementation::Constructor(_))
-                && option
-                    .arguments
-                    .iter()
-                    .zip(supplied.iter())
-                    .all(|(ty, argument)| value_matches(ty, &argument.value))
-            {
-                for (index, entry) in order.iter_mut().enumerate() {
-                    *entry = index;
-                }
-                Some(8)
-            } else {
-                None
-            }
-        });
+        let score = arrange_call(
+            &option.arguments,
+            &supplied,
+            order,
+            matches!(option.implementation, Implementation::Constructor(_)),
+        );
         if let Some(score) = score {
             if exact {
                 if best.as_ref().is_none_or(|(known, _)| score < *known) {
@@ -861,6 +854,30 @@ fn select_call(
         options: partial,
         supplied: supplied.into_vec(),
     }))))
+}
+
+fn arrange_call(
+    types: &[Type],
+    arguments: &[Argument],
+    order: &mut [usize],
+    constructor: bool,
+) -> Option<u32> {
+    arrange_arguments(types, arguments, order).or_else(|| {
+        if constructor
+            && types.len() == arguments.len()
+            && types
+                .iter()
+                .zip(arguments)
+                .all(|(ty, argument)| value_matches(ty, &argument.value))
+        {
+            for (index, slot) in order.iter_mut().enumerate() {
+                *slot = index;
+            }
+            Some(8)
+        } else {
+            None
+        }
+    })
 }
 
 fn arrange_arguments(types: &[Type], arguments: &[Argument], order: &mut [usize]) -> Option<u32> {
