@@ -96,7 +96,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     Value::Function(function)
                         if function.evaluates_bare(annotation.case, identifier) =>
                     {
-                        let flow = select_call(function, Vec::new(), function.name(), span)?;
+                        let flow =
+                            select_call(function, ArgumentBuffer::Empty, function.name(), span)?;
                         self.expand(flow, annotation)?
                     }
                     _ => Tree::value(value, annotation),
@@ -139,7 +140,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                                 }
                                 let flow = select_call(
                                     closure,
-                                    Vec::new(),
+                                    ArgumentBuffer::Empty,
                                     closure.name(),
                                     argument.annotation.span,
                                 )?;
@@ -161,7 +162,12 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                         flexible: true,
                     });
                 }
-                let flow = select_call(closure, supplied, closure.name(), span)?;
+                let flow = select_call(
+                    closure,
+                    ArgumentBuffer::Heap(supplied),
+                    closure.name(),
+                    span,
+                )?;
                 self.expand(flow, annotation)?
             }
             TreeKind::Bind(_, value) => return Ok(self.reduce(value)?.map(|step| step.nested(0))),

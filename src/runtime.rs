@@ -5,10 +5,12 @@ mod trace;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::Infallible;
 use std::fmt;
 
 use lowered::{Binding, Executable, ExecutableClause, Kind, Reference};
 use std::io::{BufRead, Write};
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -116,9 +118,73 @@ impl ArgumentCases {
     }
 }
 
+enum ArgumentBuffer<T> {
+    Empty,
+    One([T; 1]),
+    Two([T; 2]),
+    Three([T; 3]),
+    Heap(Vec<T>),
+}
+
+impl<T> ArgumentBuffer<T> {
+    fn try_collect<E>(
+        mut values: impl ExactSizeIterator<Item = std::result::Result<T, E>>,
+    ) -> std::result::Result<Self, E> {
+        Ok(match values.len() {
+            0 => Self::Empty,
+            1 => Self::One([values.next().unwrap()?]),
+            2 => Self::Two([values.next().unwrap()?, values.next().unwrap()?]),
+            3 => Self::Three([
+                values.next().unwrap()?,
+                values.next().unwrap()?,
+                values.next().unwrap()?,
+            ]),
+            _ => Self::Heap(values.collect::<std::result::Result<_, _>>()?),
+        })
+    }
+
+    fn collect(values: impl ExactSizeIterator<Item = T>) -> Self {
+        Self::try_collect(values.map(Ok::<_, Infallible>)).unwrap()
+    }
+
+    fn map<U>(self, transform: impl FnMut(T) -> U) -> ArgumentBuffer<U> {
+        match self {
+            Self::Empty => ArgumentBuffer::Empty,
+            Self::One(values) => ArgumentBuffer::One(values.map(transform)),
+            Self::Two(values) => ArgumentBuffer::Two(values.map(transform)),
+            Self::Three(values) => ArgumentBuffer::Three(values.map(transform)),
+            Self::Heap(values) => ArgumentBuffer::Heap(values.into_iter().map(transform).collect()),
+        }
+    }
+
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::One(values) => values.into(),
+            Self::Two(values) => values.into(),
+            Self::Three(values) => values.into(),
+            Self::Heap(values) => values,
+        }
+    }
+}
+
+impl<T> Deref for ArgumentBuffer<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Empty => &[],
+            Self::One(values) => values,
+            Self::Two(values) => values,
+            Self::Three(values) => values,
+            Self::Heap(values) => values,
+        }
+    }
+}
+
 struct Call {
     function: Rc<Definition>,
-    arguments: Vec<RcValue>,
+    arguments: ArgumentBuffer<RcValue>,
     span: Span,
 }
 
@@ -126,7 +192,7 @@ impl Call {
     fn bindings(&self, parameters: &[Parameter]) -> Environment {
         parameters
             .iter()
-            .zip(&self.arguments)
+            .zip(self.arguments.iter())
             .map(|(parameter, argument)| (parameter.name.identifier.clone(), Rc::clone(argument)))
             .collect()
     }
@@ -342,7 +408,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     return Ok(Flow::Value(value));
                 };
                 if function.evaluates_bare(expression.annotation.case, identifier) {
-                    select_call(function, Vec::new(), identifier, span)
+                    select_call(function, ArgumentBuffer::Empty, identifier, span)
                 } else {
                     Ok(Flow::Value(value))
                 }
@@ -385,21 +451,18 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     }
                     return select_call(
                         closures,
-                        vec![
+                        ArgumentBuffer::Two([
                             Argument::from_expression(left, first),
                             Argument::from_expression(right, second),
-                        ],
+                        ]),
                         closures.name(),
                         span,
                     );
                 }
-                let args = arguments
-                    .iter()
-                    .map(|argument| {
-                        let value = self.evaluate_in(argument, environment)?;
-                        Ok(Argument::from_expression(argument, value))
-                    })
-                    .collect::<Result<_>>()?;
+                let args = ArgumentBuffer::try_collect(arguments.iter().map(|argument| {
+                    let value = self.evaluate_in(argument, environment)?;
+                    Ok(Argument::from_expression(argument, value))
+                }))?;
                 select_call(closures, args, closures.name(), span)
             }
             Kind::Bind => Err(EvalError {
@@ -525,7 +588,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                     return Ok(Rc::new(Value::Constructor {
                         name: call.function.name.clone(),
                         ty: ty.clone(),
-                        fields: call.arguments,
+                        fields: call.arguments.into_vec(),
                         cases: call
                             .function
                             .arguments
@@ -648,14 +711,16 @@ fn select_clause<'a, 'env, T: 'a>(
 
 fn select_call(
     function: &FunctionValue,
-    arguments: Vec<Argument>,
+    arguments: ArgumentBuffer<Argument>,
     name: &Identifier,
     span: Span,
 ) -> Result<Flow> {
     let supplied = if function.supplied.is_empty() {
         arguments
     } else {
-        function.supplied.iter().cloned().chain(arguments).collect()
+        let mut supplied = function.supplied.clone();
+        supplied.extend_from_slice(&arguments);
+        ArgumentBuffer::Heap(supplied)
     };
     let total = supplied.len();
     let mut inline_order = [0; 8];
@@ -677,7 +742,7 @@ fn select_call(
             && option
                 .arguments
                 .iter()
-                .zip(&supplied)
+                .zip(supplied.iter())
                 .all(|(ty, argument)| {
                     ty.annotation.case == argument.cases.primary
                         && value_matches(ty, &argument.value)
@@ -685,10 +750,7 @@ fn select_call(
         {
             return Ok(Flow::TailCall(Call {
                 function: Rc::clone(option),
-                arguments: supplied
-                    .into_iter()
-                    .map(|argument| argument.value)
-                    .collect(),
+                arguments: supplied.map(|argument| argument.value),
                 span,
             }));
         }
@@ -698,7 +760,7 @@ fn select_call(
                 && option
                     .arguments
                     .iter()
-                    .zip(&supplied)
+                    .zip(supplied.iter())
                     .all(|(ty, argument)| value_matches(ty, &argument.value))
             {
                 for (index, entry) in order.iter_mut().enumerate() {
@@ -712,10 +774,9 @@ fn select_call(
         if let Some(score) = score {
             if exact {
                 if best.as_ref().is_none_or(|(known, _)| score < *known) {
-                    let arguments = order
-                        .iter()
-                        .map(|&index| Rc::clone(&supplied[index].value))
-                        .collect();
+                    let arguments = ArgumentBuffer::collect(
+                        order.iter().map(|&index| Rc::clone(&supplied[index].value)),
+                    );
                     let call = Call {
                         function: Rc::clone(option),
                         arguments,
@@ -742,7 +803,7 @@ fn select_call(
     }
     Ok(Flow::Value(Rc::new(Value::Function(FunctionValue {
         options: partial,
-        supplied,
+        supplied: supplied.into_vec(),
     }))))
 }
 
