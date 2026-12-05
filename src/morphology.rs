@@ -46,14 +46,16 @@ impl Iterator for ArcCursor<'_> {
         match self {
             Self::Consecutive(range) => range.next(),
             Self::Indexed(streams) => {
-                let (lowest, index) = streams
-                    .iter_mut()
-                    .filter_map(|stream| {
-                        let &first = stream.first()?;
-                        Some((stream, first))
-                    })
-                    .min_by_key(|(_, index)| *index)?;
-                *lowest = &lowest[1..];
+                let mut lowest = None;
+                for (stream, items) in streams.iter().enumerate() {
+                    if let Some(&index) = items.first()
+                        && lowest.is_none_or(|(_, previous)| index < previous)
+                    {
+                        lowest = Some((stream, index));
+                    }
+                }
+                let (stream, index) = lowest?;
+                streams[stream] = &streams[stream][1..];
                 Some(index)
             }
         }
