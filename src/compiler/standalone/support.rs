@@ -1,15 +1,25 @@
 use std::rc::Rc;
 
+use crate::homogeneous::Homogeneous;
+
 pub struct Callable<A, B> {
     name: &'static str,
+    cases: &'static [u8],
     function: Rc<dyn Fn(&str, A) -> B>,
+    homogeneous: Option<Homogeneous<A>>,
 }
 
 impl<A, B> Callable<A, B> {
-    pub fn new(name: &'static str, function: impl Fn(&str, A) -> B + 'static) -> Self {
+    pub fn new(
+        name: &'static str,
+        cases: &'static [u8],
+        function: impl Fn(&str, A) -> B + 'static,
+    ) -> Self {
         Self {
             name,
+            cases,
             function: Rc::new(function),
+            homogeneous: None,
         }
     }
 
@@ -20,13 +30,77 @@ impl<A, B> Callable<A, B> {
     pub fn invoke(&self, source: &str, argument: A) -> B {
         (self.function)(source, argument)
     }
+
+    pub fn with_homogeneous(mut self, homogeneous: Homogeneous<A>) -> Self {
+        self.homogeneous = Some(homogeneous);
+        self
+    }
+
+    pub fn retain_partial<C>(
+        &self,
+        mut next: Callable<A, C>,
+        cases: &[crate::case_order::Syntax],
+        values: &[A],
+        start: usize,
+    ) -> Callable<A, C>
+    where
+        A: Clone,
+    {
+        if let Some(homogeneous) = &self.homogeneous {
+            next.homogeneous = Some(homogeneous.capture(cases, values, start, self.name));
+        }
+        next
+    }
+
+    pub fn finish_cases<R: 'static>(
+        &self,
+        source: &str,
+        cases: &[crate::case_order::Syntax],
+        values: &[A],
+        start: usize,
+    ) -> Option<R>
+    where
+        A: Clone,
+    {
+        self.homogeneous
+            .as_ref()?
+            .finish(source, cases, values, start, self.name)
+    }
+
+    pub fn case_order<const N: usize>(
+        &self,
+        cases: [crate::case_order::Syntax; N],
+        values: [A; N],
+        start: usize,
+    ) -> [A; N] {
+        if self.cases.len() != N {
+            return values;
+        }
+        let mut order = [0; N];
+        if crate::case_order::arrange(
+            self.cases,
+            &cases,
+            &mut order,
+            |case| *case,
+            |syntax| *syntax,
+            |_, _, _, _| true,
+        )
+        .is_none()
+        {
+            crate::fail_no_matching_function(start, self.name);
+        }
+        let mut values = values.map(Some);
+        order.map(|index| values[index].take().unwrap())
+    }
 }
 
 impl<A, B> Clone for Callable<A, B> {
     fn clone(&self) -> Self {
         Self {
             name: self.name,
+            cases: self.cases,
             function: Rc::clone(&self.function),
+            homogeneous: self.homogeneous.clone(),
         }
     }
 }

@@ -16,6 +16,23 @@ fn fail_unknown(start: usize, name: &str) -> ! {
     fail_evaluation(start, &message)
 }
 
+fn fail_no_matching_function(start: usize, name: &str) -> ! {
+    let message = if ENGLISH {
+        format!("Evaluation error: no matching definition found for {name}.")
+    } else {
+        format!("Eşleşen fonksiyon bulunamadı: {name}")
+    };
+    fail_evaluation(start, &message)
+}
+
+fn fail_expected_function(start: usize) -> ! {
+    fail_evaluation(start, if ENGLISH {
+        "Evaluation error: expected a function."
+    } else {
+        "Burada bir işlev bekleniyordu."
+    })
+}
+
 #[cold]
 fn fail_evaluation(start: usize, message: &str) -> ! {
     if ENGLISH {

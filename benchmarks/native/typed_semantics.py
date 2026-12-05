@@ -21,6 +21,7 @@ class Case:
     source: str
     stdout: bytes
     stderr_contains: bytes = b""
+    argv: tuple[str, ...] = ()
 
     @property
     def entry(self):
@@ -145,12 +146,152 @@ eski,
     )
 
 
+def callable_cases():
+    yield Case(
+        "displaced-arguments",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (o tam-sayıya) (özel-sonuç tam-sayısı),
+  ((bunla 100'ün çarpımıyla) (şunla 10'un çarpımının) toplamıyla) onun toplamıdır.
+
+(2'yle 3'e 1'in özel-sonucunu) yaz.
+(3'e 1'in 2'yle özel-sonucunu) yaz.
+(3'e (2'yle 1'in özel-sonucunu)) yaz.
+""",
+        b"123\n123\n123\n",
+    )
+    yield Case(
+        "displaced-callable-arguments",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (sıra-farkı tam-sayısı),
+  bunla şunun farkıdır.
+
+(bu tam-sayının) (şu tam-sayıyla) (iş tam-sayının tam-sayının tam-sayısıyla) (sıra-uygulayış tam-sayısı),
+  şuyla bunun işidir.
+
+(5'in 2'yle sıra-farkıyla sıra-uygulayışını) yaz.
+""",
+        b"3\n",
+    )
+    # This function is declared to return a string but returns an integer.
+    yield Case(
+        "partial-overload-candidates",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (işaret tam-sayısı), 11'dir.
+(bu tam-sayının) (şu dizgeyle) (işaret tam-sayısı), 22'dir.
+
+eski, 1'in işaretidir.
+(bu tam-sayının) (sahte-metin dizgesi), bu.
+
+((3'ün sahte-metniyle) eskisini) yaz.
+("a"yla eskisini) yaz.
+""",
+        b"11\n22\n",
+    )
+    # Both arities remain callable through one saved partial after redefinition.
+    yield Case(
+        "partial-overload-arities",
+        """\
+(bu tam-sayının) (şu tam-sayıyla) (işaret tam-sayısı), 11'dir.
+(bu tam-sayının) (şu tam-sayıyla) (o tam-sayıya) (işaret tam-sayısı), 33'tür.
+
+eski, 1'in işaretidir.
+
+(bu tam-sayının) (şu tam-sayıyla) (o tam-sayıya) (işaret tam-sayısı), 44'tür.
+
+(bu tam-sayının) (özel-kısa tam-sayının tam-sayısı), eskidir.
+(bu tam-sayının) (özel-uzun tam-sayının tam-sayının tam-sayısı), eskidir.
+
+(3'le (1'in özel-kısasını)) yaz.
+(3'le 5'e (1'in özel-uzununu)) yaz.
+(1'in 3'le 5'e işaretini) yaz.
+""",
+        b"11\n33\n44\n",
+    )
+    yield Case(
+        "bare-infinitive",
+        """\
+denemek, "çalıştı"yı yazmaktır.
+(bu dizgeyi) denemek, bunu yazmaktır.
+
+denemek.
+"aralık"ı yaz.
+dene.
+"parametre"yi dene.
+""",
+        "aralık\nçalıştı\nparametre\n".encode(),
+    )
+    yield Case(
+        "dynamic-return-overload",
+        """\
+(bu tam-sayının) (işaret tam-sayısı), "metin".
+(bu tam-sayının) (sonuç tam-sayısı), 11'dir.
+(bu dizgenin) (sonuç tam-sayısı), 22'dir.
+
+(1'in işaretini) yaz.
+((1'in işaretinin) sonucunu) yaz.
+""",
+        b"metin\n22\n",
+    )
+    yield Case(
+        "changing-overload-result",
+        """\
+(bu tam-sayının) (özel-fiyat tam-sayısı), 1.
+(bu tam-sayının) (özel-aktarım tam-sayısı), bunun özel-fiyatıdır.
+(2'nin özel-aktarımını) yaz.
+
+(bu tam-sayının) (özel-fiyat dizgesi), "iki".
+(2'nin özel-aktarımını) yaz.
+""",
+        b"1\niki\n",
+    )
+
+
+def io_cases():
+    yield Case(
+        "source-argv",
+        """\
+(bu dizge listesini) tek-tek-yazmak,
+  bu boşsa,
+    durmaktır;
+  ilkin devama ekiyse,
+    ilki yazıp,
+    devamı tek-tek-yazmaktır.
+
+çalıştırmak,
+  adlar için argüman-okuyup,
+  adları tek-tek-yazmaktır.
+
+çalıştır.
+""",
+        "tests/succeed/source-argv.kip\niki sözcük\nçığ\n--\n--literal\n".encode(),
+        argv=("iki sözcük", "çığ", "--", "--literal"),
+    )
+    yield Case(
+        "missing-path",
+        """\
+çalıştırmak,
+  yazıldı için "./eksik-dizin/yazı.tmp"ye "selam"ı yazıp,
+  metin için "./eksik-dizin/yazı.tmp"'den okuyup,
+  yazıldı doğruysa,
+    "yazıldı"yı yazmaktır;
+  yanlışsa,
+    metin yokluksa,
+      "dosya yok"u yazmaktır;
+    içeriğin varlığıysa,
+      içeriği yazmaktır.
+
+çalıştır.
+""",
+        b"dosya yok\n",
+    )
+
+
 def check(case, args, scratch, environment):
     work = scratch / case.name
     interpreted = work / "interpreted"
     with_fixtures(args.root, interpreted, case.entry.parent.name)
     before = snapshot(interpreted)
-    expected = execute([args.interpreter, "--exec", case.entry], interpreted, environment)
+    expected = execute([args.interpreter, "--exec", case.entry, *case.argv], interpreted, environment)
     if case.stderr_contains:
         matches_diagnostic = case.stderr_contains in expected.stderr
         exit_code = 1
@@ -164,7 +305,7 @@ def check(case, args, scratch, environment):
     if not args.compiler:
         return
     result = verify_native(
-        args.mode, args, work, case.entry, environment, b"", [], expected, interpreted,
+        args.mode, args, work, case.entry, environment, b"", case.argv, expected, interpreted,
         file_effects(interpreted, before),
     )
     if result["status"] == "failed":
@@ -190,7 +331,7 @@ def main():
             parser.error(f"cannot run rustc: {args.rustc}")
         args.rustc = Path(rustc).absolute()
 
-    probes = list(cases())
+    probes = [*cases(), *callable_cases(), *io_cases()]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="kipc-typed-semantics-") as directory:
         scratch = Path(directory)

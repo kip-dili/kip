@@ -24,10 +24,19 @@ use std::rc::Rc;
 use crate::ast::{Case, Identifier, Literal, Pattern, PatternKind, Type, TypeKind, argument_order};
 #[cfg(kip_frontend)]
 use crate::ast::{Clause, Expression, ExpressionKind, Parameter, Statement};
+use crate::case_order::{self, Syntax};
 #[cfg(kip_frontend)]
 use crate::names::{infinitive_stem, reference_names};
 use crate::source::Span;
 pub(crate) use primitives::show_float;
+
+const _: () = {
+    assert!(Case::Nominative as u8 == case_order::NOMINATIVE);
+    assert!(Case::Accusative as u8 == case_order::ACCUSATIVE);
+    assert!(Case::Genitive as u8 == case_order::GENITIVE);
+    assert!(Case::Instrumental as u8 == case_order::INSTRUMENTAL);
+    assert!(Case::Possessive as u8 == case_order::POSSESSIVE);
+};
 
 type Result<T> = std::result::Result<T, EvalError>;
 type RcValue = Rc<Value>;
@@ -129,10 +138,6 @@ impl ArgumentCases {
             }
         }
         cases
-    }
-
-    fn contains(self, case: Case) -> bool {
-        self.available & (1 << case as u8) != 0
     }
 }
 
@@ -867,8 +872,12 @@ fn arrange_call(
         arguments,
         order,
         constructor,
-        |ty| ty.annotation.case,
-        |argument| (argument.cases, argument.flexible),
+        |ty| ty.annotation.case as u8,
+        |argument| Syntax {
+            primary: argument.cases.primary as u8,
+            available: argument.cases.available,
+            flexible: argument.flexible,
+        },
         |_, ty, _, argument| value_matches(ty, &argument.value),
     )
 }
@@ -884,22 +893,70 @@ pub(crate) fn probe_argument_order(
     constructor: bool,
     compatible: impl Fn(usize, usize) -> bool,
 ) -> Option<(u32, Vec<usize>)> {
-    let arguments = ArgumentBuffer::collect(expressions.iter().map(|expression| {
+    let arguments = ArgumentBuffer::collect(
+        expressions
+            .iter()
+            .map(|expression| ArgumentSyntax::from_expression(expression, &is_local)),
+    );
+    probe_argument_syntax_order(domains, &arguments, constructor, compatible)
+}
+
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArgumentSyntax {
+    cases: ArgumentCases,
+    flexible: bool,
+}
+
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
+impl ArgumentSyntax {
+    pub(crate) fn from_expression(
+        expression: &Expression,
+        is_local: impl Fn(&Identifier) -> bool,
+    ) -> Self {
         let flexible = match expression.kind {
             ExpressionKind::Apply { .. } => true,
-            ExpressionKind::Reference { .. } => reference_names(expression).iter().any(&is_local),
+            ExpressionKind::Reference { .. } => reference_names(expression).iter().any(is_local),
             _ => false,
         };
-        (ArgumentCases::from_expression(expression), flexible)
-    }));
+        Self {
+            cases: ArgumentCases::from_expression(expression),
+            flexible,
+        }
+    }
+
+    pub(crate) fn primary(&self) -> u8 {
+        self.cases.primary as u8
+    }
+
+    pub(crate) fn available(&self) -> u16 {
+        self.cases.available
+    }
+
+    pub(crate) fn flexible(&self) -> bool {
+        self.flexible
+    }
+}
+
+#[cfg(all(kip_frontend, target_arch = "x86_64", target_os = "linux"))]
+pub(crate) fn probe_argument_syntax_order(
+    domains: &[&Type],
+    arguments: &[ArgumentSyntax],
+    constructor: bool,
+    compatible: impl Fn(usize, usize) -> bool,
+) -> Option<(u32, Vec<usize>)> {
     let mut order = vec![0; arguments.len()];
     let score = arrange_with(
         domains,
-        &arguments,
+        arguments,
         &mut order,
         constructor,
-        |ty| ty.annotation.case,
-        |argument| *argument,
+        |ty| ty.annotation.case as u8,
+        |argument| Syntax {
+            primary: argument.primary(),
+            available: argument.available(),
+            flexible: argument.flexible(),
+        },
         |domain, _, argument, _| compatible(domain, argument),
     )?;
     Some((score, order))
@@ -910,11 +967,11 @@ fn arrange_with<D, A>(
     arguments: &[A],
     order: &mut [usize],
     constructor: bool,
-    domain_case: impl Fn(&D) -> Case,
-    argument_meta: impl Fn(&A) -> (ArgumentCases, bool),
+    domain_case: impl Fn(&D) -> u8,
+    argument_meta: impl Fn(&A) -> Syntax,
     compatible: impl Fn(usize, &D, usize, &A) -> bool,
 ) -> Option<u32> {
-    arrange_arguments(
+    case_order::arrange(
         domains,
         arguments,
         order,
@@ -939,103 +996,6 @@ fn arrange_with<D, A>(
             None
         }
     })
-}
-
-fn arrange_arguments<D, A>(
-    domains: &[D],
-    arguments: &[A],
-    order: &mut [usize],
-    domain_case: impl Fn(&D) -> Case,
-    argument_meta: impl Fn(&A) -> (ArgumentCases, bool),
-    compatible: impl Fn(usize, &D, usize, &A) -> bool,
-) -> Option<u32> {
-    let mut inline_available = [true; 8];
-    let mut heap_available;
-    let available = if arguments.len() <= inline_available.len() {
-        &mut inline_available[..arguments.len()]
-    } else {
-        heap_available = vec![true; arguments.len()];
-        &mut heap_available
-    };
-
-    let find_primary = |case: Case, available: &[bool]| {
-        arguments
-            .iter()
-            .zip(available)
-            .position(|(argument, &unused)| unused && argument_meta(argument).0.primary == case)
-    };
-    if domains.len() == arguments.len() {
-        let mut score = 0;
-        let matched = domains.iter().enumerate().zip(order.iter_mut()).all(
-            |((domain_index, domain), slot)| {
-                let case = domain_case(domain);
-                let Some(index) = find_primary(case, available)
-                    .or_else(|| find_primary(Case::Nominative, available))
-                else {
-                    return false;
-                };
-                let argument = &arguments[index];
-                if !compatible(domain_index, domain, index, argument) {
-                    return false;
-                }
-                score += u32::from(argument_meta(argument).0.primary != case);
-                *slot = index;
-                available[index] = false;
-                true
-            },
-        );
-        if matched {
-            return Some(score);
-        }
-    }
-
-    available.fill(true);
-    let mut matched = 0;
-    let mut score = 0;
-    for (domain_index, domain) in domains.iter().enumerate() {
-        let case = domain_case(domain);
-        let Some((index, priority)) = available
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &unused)| {
-                if !unused {
-                    return None;
-                }
-                let argument = &arguments[index];
-                if !compatible(domain_index, domain, index, argument) {
-                    return None;
-                }
-                let (cases, flexible) = argument_meta(argument);
-                let priority = if cases.primary == case {
-                    0
-                } else if cases.contains(case) {
-                    2
-                } else if cases.contains(Case::Nominative)
-                    || matches!(
-                        (case, cases.primary),
-                        (Case::Possessive, Case::Accusative) | (Case::Accusative, Case::Possessive)
-                    )
-                {
-                    3
-                } else if flexible
-                    && !(case == Case::Instrumental && cases.primary == Case::Genitive)
-                {
-                    4
-                } else {
-                    return None;
-                };
-                Some((index, priority))
-            })
-            .min_by_key(|&(_, priority)| priority)
-        else {
-            continue;
-        };
-        score += priority;
-        order[matched] = index;
-        available[index] = false;
-        matched += 1;
-    }
-    (matched == arguments.len()).then_some(score)
 }
 
 fn value_matches(ty: &Type, value: &Value) -> bool {

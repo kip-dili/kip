@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -9,11 +9,16 @@ use crate::ast::{
 };
 use crate::engine::BUILTIN_ROOT;
 use crate::names::{infinitive_stem, reference_names};
-use crate::runtime::probe_argument_order;
+use crate::runtime::ArgumentSyntax;
 use crate::source::Span;
 use crate::typecheck::{CallTarget, Term};
 
+use super::decision::{self, Compatibility, Dag, Node};
 use super::dispatch::{Binding, Definition, DefinitionId, DefinitionKind, EpochBinding};
+use super::families::{CapturedFamily, scalar_plan};
+use super::invocation::{Leaf, plan_known};
+use super::scalar_joins::{ScalarJoin, forwarding_call};
+use super::shapes::{Atom, Shape};
 use super::{Emitter, Result, unsupported};
 
 type Locals = HashMap<Identifier, String>;
@@ -22,13 +27,33 @@ type Generics = BTreeMap<Identifier, String>;
 struct SelfTailCall<'a> {
     unit: usize,
     parameters: &'a [String],
+    group: &'a [usize],
+    family_join: bool,
     emitted: Cell<bool>,
 }
 
+enum CallableLayout {
+    Captured(usize),
+    Join { unit: usize, families: Vec<usize> },
+}
+
+pub(super) struct TailArm {
+    value_names: Vec<String>,
+    parameter_types: Vec<String>,
+    return_type: String,
+    body: String,
+}
+
 struct ListDispatch {
+    decision: Dag,
+    element_types: Vec<Option<PrimitiveType>>,
+    name: String,
+}
+
+struct JoinedDispatch {
     index: usize,
-    empty: CallTarget,
-    nonempty: CallTarget,
+    id: usize,
+    variants: Vec<(PrimitiveType, CallTarget)>,
 }
 
 impl Emitter<'_> {
@@ -46,7 +71,29 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn generalized_empty(&self, id: usize) -> Option<&'static str> {
+    pub(super) fn discarded_capture(&self, expression: &Expression) -> bool {
+        if let ExpressionKind::Ascribe(_, value) = &expression.kind {
+            return self.discarded_capture(value);
+        }
+        let Some(name) = expression.reference_name() else {
+            return false;
+        };
+        let Some(catalog) = &self.catalog else {
+            return false;
+        };
+        let Binding::Functions(options) = catalog.resolve(expression, self.scope, None) else {
+            return false;
+        };
+        infinitive_stem(&name.name).is_some()
+            || !options.into_iter().any(|id| {
+                let option = catalog.definition(id);
+                option.domains.is_empty()
+                    && (expression.annotation.case != Case::Instrumental
+                        || option.kind == DefinitionKind::Constructor)
+            })
+    }
+
+    fn generalized_empty(&self, id: usize) -> Option<&'static str> {
         let Statement::Value { value, .. } = &self.units[id].statement else {
             return None;
         };
@@ -92,25 +139,64 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn generalized_value(&self, id: usize) -> bool {
+        let Some(term) = self.checked[id].ty.as_ref() else {
+            return false;
+        };
+        if !generalized(term) {
+            return false;
+        }
+        if self.generalized_empty(id).is_some() {
+            return true;
+        }
+        let Statement::Value { value, .. } = &self.units[id].statement else {
+            return false;
+        };
+        let Some(identifier) = value.reference_name() else {
+            return false;
+        };
+        let Some(catalog) = &self.catalog else {
+            return false;
+        };
+        match catalog.resolve(value, id, None) {
+            Binding::Value(_) => true,
+            Binding::Functions(ids) => {
+                let [id] = ids.as_slice() else { return false };
+                let definition = catalog.definition(*id);
+                // Capturing a single known function has no effect. The
+                // resulting typed closure calls it only when applied.
+                if !definition.domains.is_empty() || infinitive_stem(&identifier.name).is_some() {
+                    return true;
+                }
+                definition.kind == DefinitionKind::Constructor
+            }
+            Binding::Unknown => false,
+        }
+    }
+
     fn global_bindings(&self, reference: &Expression) -> Vec<EpochBinding> {
+        self.global_bindings_at(reference, self.scope)
+    }
+
+    fn global_bindings_at(&self, reference: &Expression, scope: usize) -> Vec<EpochBinding> {
         let Some(catalog) = &self.catalog else {
             return Vec::new();
         };
-        if !matches!(self.units[self.scope].statement, Statement::Function { .. }) {
+        if !matches!(self.units[scope].statement, Statement::Function { .. }) {
             return vec![EpochBinding {
-                epochs: self.scope..self.scope + 1,
-                binding: catalog.resolve(reference, self.scope, None),
+                epochs: scope..scope + 1,
+                binding: catalog.resolve(reference, scope, None),
             }];
         }
         let active = DefinitionId {
-            unit: self.scope,
+            unit: scope,
             constructor: None,
         };
         catalog
             .epoch_ranges(reference, Some(active))
             .into_iter()
             .filter_map(|mut range| {
-                range.epochs.start = range.epochs.start.max(self.scope + 1);
+                range.epochs.start = range.epochs.start.max(scope + 1);
                 self.units
                     .get(range.epochs.start..range.epochs.end.min(self.units.len()))?
                     .iter()
@@ -138,6 +224,12 @@ impl Emitter<'_> {
         if arguments.is_empty() && infinitive_stem(&identifier.name).is_some() {
             return None;
         }
+        let syntax = arguments
+            .iter()
+            .map(|argument| {
+                ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name))
+            })
+            .collect::<Vec<_>>();
         let mut target = None;
         for binding in bindings {
             let options = match &binding.binding {
@@ -154,41 +246,18 @@ impl Emitter<'_> {
             {
                 return None;
             }
-            let mut best = None;
-            for &id in options {
-                let option = catalog.definition(id);
-                if option.domains.len() != arguments.len() {
-                    continue;
-                }
-                let matches = option
-                    .domains
-                    .iter()
-                    .map(|domain| {
-                        (0..arguments.len())
-                            .map(|index| compatible(domain, index))
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let Some((score, order)) = probe_argument_order(
-                    &option.domains,
-                    arguments,
-                    |name| locals.contains_key(name),
-                    option.kind == DefinitionKind::Constructor,
-                    |domain, argument| matches[domain][argument],
-                ) else {
-                    continue;
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|(previous, _, _)| score < *previous)
-                {
-                    best = Some((score, id, order));
-                }
-                if score == 0 {
-                    break;
-                }
-            }
-            let (_, id, order) = best?;
+            let exact = options
+                .iter()
+                .copied()
+                .filter(|&id| catalog.definition(id).domains.len() == arguments.len())
+                .collect::<Vec<_>>();
+            let Leaf::Direct { id, order } =
+                plan_known(catalog, &exact, &syntax, |id, domain, arg| {
+                    compatible(catalog.definition(id).domains[domain], arg)
+                })?
+            else {
+                return None;
+            };
             if target
                 .as_ref()
                 .is_some_and(|prior| *prior != (id, order.clone()))
@@ -208,72 +277,98 @@ impl Emitter<'_> {
 
     fn list_dispatch(
         &self,
-        reference: &Expression,
         arguments: &[Expression],
         locals: &Locals,
         bindings: &[EpochBinding],
     ) -> Option<ListDispatch> {
-        // Other argument shapes must stay fixed for both decisions. A list
-        // declaration constrains its head only when the list is nonempty.
-        let mut list = None;
-        for (index, argument) in arguments.iter().enumerate() {
-            let Some(ty) = self.parameter_type_of(argument, locals) else {
-                continue;
+        let catalog = self.catalog.as_ref()?;
+        let mut candidates = None;
+        for binding in bindings {
+            let options = match &binding.binding {
+                Binding::Functions(options) => options,
+                Binding::Unknown => continue,
+                Binding::Value(_) => return None,
             };
-            if let Some(element) = primitive_list_element(ty) {
-                if list.is_some() {
-                    return None;
-                }
-                list = Some((index, element));
+            if candidates.is_some_and(|prior| prior != options) {
+                return None;
             }
+            candidates = Some(options);
         }
-        let (list, element) = list?;
-        let resolve = |empty: bool| {
-            self.exact_target(reference, arguments, locals, bindings, |domain, index| {
-                if index == list {
-                    return list_matches(domain, (!empty).then_some(element));
+        let candidates = candidates?;
+        let elements = arguments
+            .iter()
+            .map(|argument| primitive_list_element(self.parameter_type_of(argument, locals)?))
+            .collect::<Vec<_>>();
+        if elements.iter().all(Option::is_none) {
+            return None;
+        }
+        let shapes: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.observed_shape(arg, locals))
+            .collect();
+        let syntax: Vec<_> = arguments
+            .iter()
+            .map(|arg| ArgumentSyntax::from_expression(arg, |name| locals.contains_key(name)))
+            .collect();
+        let matrix = candidates
+            .iter()
+            .map(|&id| {
+                let definition = catalog.definition(id);
+                if definition.domains.len() < arguments.len() {
+                    return Some(Vec::new());
                 }
-                let argument = &arguments[index];
-                literal_matches(domain, argument).or_else(|| {
-                    let input = self.parameter_type_of(argument, locals)?;
-                    let TypeKind::Primitive(input) = input.kind else {
-                        return None;
-                    };
-                    Some(primitive_matches(domain, input))
-                })
+                definition
+                    .domains
+                    .iter()
+                    .map(|domain| {
+                        shapes
+                            .iter()
+                            .zip(&elements)
+                            .enumerate()
+                            .map(|(index, (shape, element))| {
+                                if let Some(element) = element {
+                                    let empty =
+                                        Shape::list(None).compatibility(domain).as_bool()?;
+                                    let nonempty = Shape::list(Some((*element).into()))
+                                        .compatibility(domain)
+                                        .as_bool()?;
+                                    if empty == nonempty {
+                                        Some(Compatibility::Known(empty))
+                                    } else {
+                                        empty.then_some(Compatibility::Observation(index))
+                                    }
+                                } else {
+                                    shape
+                                        .compatibility(domain)
+                                        .as_bool()
+                                        .map(Compatibility::Known)
+                                }
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .collect::<Option<Vec<_>>>()
             })
-        };
-        let empty = resolve(true)?;
-        let nonempty = resolve(false)?;
-        let (
-            CallTarget::Definition {
-                unit: empty_unit,
-                order: empty_order,
-                ..
-            },
-            CallTarget::Definition {
-                unit: nonempty_unit,
-                order: nonempty_order,
-                ..
-            },
-        ) = (&empty, &nonempty)
-        else {
-            return None;
-        };
-        if empty_unit == nonempty_unit && empty_order == nonempty_order {
-            return None;
-        }
-        let result_type = |unit: usize| match &self.units[unit].statement {
-            Statement::Function {
-                result: Some(ty), ..
+            .collect::<Option<Vec<_>>>()?;
+        let decision = decision::build(catalog, candidates, &syntax, &matrix).ok()?;
+        let mut result = None;
+        for node in &decision.nodes {
+            match node {
+                Node::Leaf(Leaf::Direct { id, .. }) => {
+                    let result_type = catalog.definition(*id).result?;
+                    if result.is_some_and(|previous| !same_type(previous, result_type)) {
+                        return None;
+                    }
+                    result = Some(result_type);
+                }
+                Node::Leaf(Leaf::Partial { .. }) => return None,
+                _ => {}
             }
-            | Statement::PrimitiveFunction { result: ty, .. } => Some(ty),
-            _ => None,
-        };
-        same_type(result_type(*empty_unit)?, result_type(*nonempty_unit)?).then_some(ListDispatch {
-            index: list,
-            empty,
-            nonempty,
+        }
+        result?;
+        Some(ListDispatch {
+            decision,
+            element_types: elements,
+            name: catalog.definition(*candidates.first()?).name.to_string(),
         })
     }
 
@@ -284,15 +379,314 @@ impl Emitter<'_> {
         self.parameter_types.get(local)
     }
 
+    fn emit_list_dispatch(
+        &mut self,
+        dispatch: &ListDispatch,
+        node: usize,
+        values: &[String],
+        result: &Term,
+        tail: Option<&SelfTailCall<'_>>,
+        span: Span,
+    ) -> Result<String> {
+        match &dispatch.decision.nodes[node] {
+            Node::Leaf(Leaf::Direct { id, order }) => {
+                let catalog = self
+                    .catalog
+                    .as_ref()
+                    .expect("list dispatch uses the catalog");
+                let definition = catalog.definition(*id);
+                let mut arguments = values.to_vec();
+                for (slot, &argument) in order.iter().enumerate() {
+                    if let Some(actual) = dispatch.element_types[argument]
+                        && let Some(expected) = primitive_list_element(definition.domains[slot])
+                        && expected != actual
+                    {
+                        // The selector can only match this element type when
+                        // the list is empty. The Rust specialization needs
+                        // the same empty list at its own element type.
+                        arguments[argument] = "List::new()".into();
+                    }
+                }
+                let target = CallTarget::Definition {
+                    unit: id.unit,
+                    name: definition.name.clone(),
+                    order: order.iter().copied().map(Some).collect(),
+                };
+                self.lower_call(&target, result, &arguments, &Locals::new(), tail, span)
+            }
+            Node::Leaf(Leaf::NoMatch) => Ok(format!(
+                "fail_no_matching_function({}, {:?})",
+                span.start, dispatch.name,
+            )),
+            Node::Leaf(Leaf::Partial { .. }) => {
+                unreachable!("the list dispatcher has exact leaves")
+            }
+            Node::Test {
+                observation,
+                if_false,
+                if_true,
+            } => {
+                let if_true =
+                    self.emit_list_dispatch(dispatch, *if_true, values, result, tail, span)?;
+                let if_false =
+                    self.emit_list_dispatch(dispatch, *if_false, values, result, tail, span)?;
+                Ok(format!(
+                    "if {}.split_first().is_none() {{\n{if_true}\n}} else {{\n{if_false}\n}}",
+                    values[*observation],
+                ))
+            }
+        }
+    }
+
+    pub(super) fn observed_shape(&self, expression: &Expression, locals: &Locals) -> Shape {
+        match &expression.kind {
+            ExpressionKind::Ascribe(_, value) => return self.observed_shape(value, locals),
+            ExpressionKind::List(items) => {
+                return Shape::list(items.first().map(|head| self.observed_shape(head, locals)));
+            }
+            _ => {}
+        }
+        if let Some(ty) = self.parameter_type_of(expression, locals)
+            && let TypeKind::Primitive(kind) = ty.kind
+        {
+            return kind.into();
+        }
+
+        let reference = match &expression.kind {
+            ExpressionKind::Reference { .. } => Some((expression, &[][..])),
+            ExpressionKind::Apply {
+                function,
+                arguments,
+            } if function.reference_name().is_some() => {
+                Some((function.as_ref(), arguments.as_slice()))
+            }
+            _ => None,
+        };
+        let Some((callee, arguments)) = reference else {
+            return Shape::from_expression(expression);
+        };
+        if reference_names(callee)
+            .iter()
+            .any(|name| locals.contains_key(name))
+        {
+            return Shape::UNKNOWN;
+        }
+        let bindings = self.global_bindings(callee);
+        if let Some(id) = known_value(&bindings) {
+            if arguments.is_empty() {
+                if self.captured_families.contains_key(&id) {
+                    return Atom::Callable.into();
+                }
+                return self
+                    .value_shapes
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or(Shape::UNKNOWN);
+            }
+            return Shape::UNKNOWN;
+        }
+        let shapes: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.observed_shape(arg, locals))
+            .collect();
+        let Some(CallTarget::Definition { unit, name, order }) =
+            self.exact_target(callee, arguments, locals, &bindings, |domain, index| {
+                shapes[index].compatibility(domain).as_bool()
+            })
+        else {
+            return Shape::UNKNOWN;
+        };
+        self.definition_shape(unit, name, order, &shapes)
+    }
+
+    fn definition_shape(
+        &self,
+        unit: usize,
+        name: Identifier,
+        order: Vec<Option<usize>>,
+        arguments: &[Shape],
+    ) -> Shape {
+        let source = self.units[unit];
+        if let Some(kind) = verified_scalar_result(&source.statement) {
+            return kind.into();
+        }
+        match &source.statement {
+            Statement::Type { name: owner, .. } => Atom::Constructor {
+                name,
+                owner: owner.identifier.clone(),
+                fields: order
+                    .into_iter()
+                    .flatten()
+                    .map(|index| arguments[index].clone())
+                    .collect(),
+            }
+            .into(),
+            Statement::PrimitiveFunction { result, .. }
+                if source.path.starts_with(BUILTIN_ROOT) =>
+            {
+                match &result.kind {
+                    TypeKind::Primitive(kind) => (*kind).into(),
+                    TypeKind::Application(head, _) => match &head.kind {
+                        TypeKind::Named(name)
+                            if name.qualifiers.is_empty() && name.name.as_ref() == "küme" =>
+                        {
+                            Atom::Set.into()
+                        }
+                        TypeKind::Named(name)
+                            if name.qualifiers.is_empty() && name.name.as_ref() == "sözlük" =>
+                        {
+                            Atom::Dictionary.into()
+                        }
+                        _ => Shape::UNKNOWN,
+                    },
+                    _ => Shape::UNKNOWN,
+                }
+            }
+            _ => Shape::UNKNOWN,
+        }
+    }
+
+    fn observed_scalar(&self, expression: &Expression, locals: &Locals) -> Option<PrimitiveType> {
+        let shape = self.observed_shape(expression, locals);
+        let [Atom::Primitive(kind)] = shape.alternatives()? else {
+            return None;
+        };
+        Some(*kind)
+    }
+
+    fn argument_matches(
+        &self,
+        domain: &Type,
+        expression: &Expression,
+        locals: &Locals,
+    ) -> Option<bool> {
+        self.observed_shape(expression, locals)
+            .compatibility(domain)
+            .as_bool()
+    }
+
+    fn scalar_join_of(&self, expression: &Expression, locals: &Locals) -> Option<usize> {
+        let (callee, arguments) = forwarding_call(expression)?;
+        if reference_names(callee)
+            .iter()
+            .any(|name| locals.contains_key(name))
+        {
+            return None;
+        }
+        let bindings = self.global_bindings(callee);
+        let CallTarget::Definition { unit, .. } =
+            self.exact_target(callee, arguments, locals, &bindings, |domain, index| {
+                self.argument_matches(domain, &arguments[index], locals)
+            })?
+        else {
+            return None;
+        };
+        self.scalar_joins.contains_key(&unit).then_some(unit)
+    }
+
+    fn joined_call_targets(
+        &self,
+        reference: &Expression,
+        arguments: &[Expression],
+        locals: &Locals,
+        bindings: &[EpochBinding],
+    ) -> Option<JoinedDispatch> {
+        let mut joined = arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, arg)| self.scalar_join_of(arg, locals).map(|id| (index, id)));
+        let (index, id) = joined.next()?;
+        if joined.next().is_some() {
+            return None;
+        }
+        let mut output = None;
+        let variants = self.scalar_joins[&id]
+            .kinds
+            .iter()
+            .copied()
+            .map(|kind| {
+                let target = self.exact_target(
+                    reference,
+                    arguments,
+                    locals,
+                    bindings,
+                    |domain, argument| {
+                        if argument == index {
+                            Some(primitive_matches(domain, kind))
+                        } else {
+                            self.argument_matches(domain, &arguments[argument], locals)
+                        }
+                    },
+                )?;
+                let CallTarget::Definition { unit, .. } = &target else {
+                    return None;
+                };
+                let source = &self.units[*unit];
+                let result = match &source.statement {
+                    Statement::PrimitiveFunction { result, .. }
+                        if source.path.starts_with(BUILTIN_ROOT) =>
+                    {
+                        result.clone()
+                    }
+                    Statement::Function { clauses, .. } => {
+                        Term::Primitive(literal_branch_result(clauses)?).surface_type()
+                    }
+                    _ => return None,
+                };
+                if output
+                    .as_ref()
+                    .is_some_and(|output| !same_type(output, &result))
+                {
+                    return None;
+                }
+                output = Some(result);
+                Some((kind, target))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(JoinedDispatch {
+            index,
+            id,
+            variants,
+        })
+    }
+
     pub(super) fn definition(&mut self, id: usize) -> Result<String> {
         match &self.units[id].statement {
-            Statement::Value { name, .. } => {
+            Statement::Value { name, value, .. } => {
+                if let Some(family) = self.captured_families.get(&id) {
+                    let fields = family
+                        .shapes
+                        .iter()
+                        .map(|kind| scalar_variant(*kind).1)
+                        .collect::<Vec<_>>();
+                    let name = self
+                        .catalog
+                        .as_ref()
+                        .unwrap()
+                        .definition(family.candidates[0])
+                        .name
+                        .to_string();
+                    return Ok(format!(
+                        "\n#[derive(Clone)]\nstruct Captured{id}({});\n\
+                        impl KipKey for Captured{id} {{ fn kip_key(&self) -> String {{ primitive_support::function_key({name:?}) }} }}\n\
+                        std::thread_local! {{ static VALUE_{id}: std::cell::OnceCell<Captured{id}> = const {{ std::cell::OnceCell::new() }}; }}\n",
+                        fields.join(", "),
+                    ));
+                }
                 let term = self.checked[id]
                     .ty
                     .as_ref()
                     .ok_or_else(|| unsupported(&name.identifier))?;
                 let mut generics = Generics::new();
                 let ty = self.ty(&term.surface_type(), &mut generics)?;
+                if self.replayable_values.contains(&id) {
+                    self.function_generics.clone_from(&generics);
+                    let body = self.expression(value, &Locals::new())?;
+                    let generics = declare_generics(&generics);
+                    return Ok(format!(
+                        "\nfn value_{id}{generics}(source_file: &str) -> {ty} {{\n{body}\n}}\n"
+                    ));
+                }
                 if !generics.is_empty() {
                     return Err(unsupported(format!(
                         "polymorphic value {}",
@@ -323,7 +717,15 @@ impl Emitter<'_> {
                     locals.insert(parameter.name.identifier.clone(), local);
                 }
                 let inferred;
-                let result = if let Some(result) = result {
+                let verified = if self.catalog.is_some() {
+                    verified_scalar_result(&self.units[id].statement)
+                } else {
+                    None
+                };
+                let result = if let Some(kind) = verified {
+                    inferred = Term::Primitive(kind).surface_type();
+                    &inferred
+                } else if let Some(result) = result {
                     result
                 } else {
                     let ty = self.checked[id]
@@ -333,37 +735,79 @@ impl Emitter<'_> {
                     inferred = ty.surface_type();
                     &inferred
                 };
-                let result = self.ty(result, &mut generics)?;
+                let scalar_join = self.scalar_joins.get(&id).cloned();
+                let family_layout = self.returned_families(id);
+                let result = match &family_layout {
+                    Some(CallableLayout::Captured(family)) => format!("Captured{family}"),
+                    Some(CallableLayout::Join { .. }) => format!("FamilyJoin{id}"),
+                    None if scalar_join.is_some() => format!("ScalarJoin{id}"),
+                    None => self.ty(result, &mut generics)?,
+                };
+                let group = self.tail_groups.members(id).unwrap_or_default().to_vec();
                 let tail = SelfTailCall {
                     unit: id,
                     parameters: &parameter_names,
+                    group: &group,
+                    family_join: matches!(&family_layout, Some(CallableLayout::Join { .. })),
                     emitted: Cell::new(false),
                 };
                 self.function_generics.clone_from(&generics);
-                let body = self.branches(
-                    clauses,
-                    parameter_names.first().map(String::as_str),
-                    &locals,
-                    Some(&tail),
-                )?;
+                let body = if let Some(join) = &scalar_join {
+                    self.scalar_join_body(id, &clauses[0].body, &locals, join)?
+                } else {
+                    self.branches(
+                        clauses,
+                        parameter_names.first().map(String::as_str),
+                        &locals,
+                        Some(&tail),
+                    )?
+                };
                 let generics = declare_generics(&generics);
-                let mutable = if tail.emitted.get() { "mut " } else { "" };
+                let mutable = if group.is_empty() && tail.emitted.get() {
+                    "mut "
+                } else {
+                    ""
+                };
                 let args = std::iter::once("source_file: &str".to_owned())
                     .chain(
                         parameter_names
                             .iter()
-                            .zip(parameter_types)
+                            .zip(&parameter_types)
                             .map(|(name, ty)| format!("{mutable}{name}: {ty}")),
                     )
                     .collect::<Vec<_>>()
                     .join(", ");
-                let body = if tail.emitted.get() {
+                let body = if let Some(&leader) = group.first() {
+                    let call = format!(
+                        "run_tail_{leader}(source_file, TailGroup{leader}::F{id}({}))",
+                        parameter_names.join(", ")
+                    );
+                    self.pending.extend(group);
+                    self.tail_arms.entry(leader).or_default().insert(
+                        id,
+                        TailArm {
+                            value_names: parameter_names,
+                            parameter_types,
+                            return_type: result.clone(),
+                            body,
+                        },
+                    );
+                    call
+                } else if tail.emitted.get() {
                     format!("loop {{\nbreak {{\n{body}\n}};\n}}")
                 } else {
                     body
                 };
+                let declaration =
+                    if let Some(CallableLayout::Join { unit, families }) = &family_layout {
+                        family_join_type(*unit, families)
+                    } else {
+                        scalar_join
+                            .as_ref()
+                            .map_or_else(String::new, |join| scalar_join_type(id, join))
+                    };
                 Ok(format!(
-                    "\n// Kip function {}\nfn {}{generics}({args}) -> {result} {{\n{body}\n}}\n",
+                    "{declaration}\n// Kip function {}\nfn {}{generics}({args}) -> {result} {{\n{body}\n}}\n",
                     name.identifier,
                     function_name(id, &name.identifier)
                 ))
@@ -467,22 +911,56 @@ impl Emitter<'_> {
                         expression.annotation.span,
                     );
                 }
+                let family = self.family_of_expression(function, locals);
+                let homogeneous = self
+                    .called_expression_type(function, locals)
+                    .and_then(|ty| homogeneous_application(&ty, arguments.len()));
                 let function = self.expression(function, locals)?;
                 let args = self.arguments(arguments, locals)?;
+                if let Some(layout) = family {
+                    return self.invoke_family_layout(
+                        layout,
+                        &function,
+                        arguments,
+                        &args,
+                        locals,
+                        expression.annotation.span,
+                    );
+                }
+                if let Some(partial) = homogeneous {
+                    let callee = self.local();
+                    let application = self.invoke_case_ordered(
+                        &callee,
+                        arguments,
+                        &args,
+                        locals,
+                        (expression.annotation.span, partial),
+                    );
+                    return Ok(format!("{{\nlet {callee} = {function};\n{application}\n}}"));
+                }
                 Ok(self.invoke_callable(&function, &args))
             }
             ExpressionKind::Match { scrutinee, clauses } => {
                 let value = self.expression(scrutinee, locals)?;
                 let local = self.local();
+                if let Some(ty) = self.erased_argument_type(scrutinee, locals) {
+                    self.parameter_types.insert(local.clone(), ty);
+                }
                 let branch = self.branches(clauses, Some(&local), locals, tail)?;
                 Ok(format!("{{\nlet {local} = {value};\n{branch}\n}}"))
             }
             ExpressionKind::Sequence(first, second) => {
                 let (value, frame, binding) =
                     if let ExpressionKind::Bind { name, value } = &first.kind {
+                        let ty = self
+                            .erased_argument_type(value, locals)
+                            .or_else(|| self.called_expression_type(value, locals));
                         let value = self.expression(value, locals)?;
                         let mut frame = locals.clone();
                         let binding = self.local();
+                        if let Some(ty) = ty {
+                            self.parameter_types.insert(binding.clone(), ty);
+                        }
                         frame.insert(name.identifier.clone(), binding.clone());
                         (value, Some(frame), binding)
                     } else {
@@ -500,6 +978,241 @@ impl Emitter<'_> {
             .iter()
             .map(|arg| self.expression(arg, locals))
             .collect()
+    }
+
+    fn scalar_join_body(
+        &mut self,
+        id: usize,
+        expression: &Expression,
+        locals: &Locals,
+        join: &ScalarJoin,
+    ) -> Result<String> {
+        let (_, arguments) = forwarding_call(expression).expect("a scalar forwarding join");
+        let values = self.arguments(arguments, locals)?;
+        let mut body = String::from("match evaluation_epoch() {\n");
+        for variant in &join.alternatives {
+            let definition = self.catalog.as_ref().unwrap().definition(variant.target);
+            let target = CallTarget::Definition {
+                unit: variant.target.unit,
+                name: definition.name.clone(),
+                order: variant.order.iter().copied().map(Some).collect(),
+            };
+            let arm = self.lower_call(
+                &target,
+                &Term::Primitive(variant.kind),
+                &values,
+                locals,
+                None,
+                expression.annotation.span,
+            )?;
+            let variant_name = scalar_variant(variant.kind).0;
+            writeln!(
+                body,
+                "{}..={} => ScalarJoin{id}::{variant_name}({arm}),",
+                variant.epochs.start,
+                variant.epochs.end - 1
+            )
+            .unwrap();
+        }
+        body.push_str("_ => unreachable!(),\n}");
+        Ok(body)
+    }
+
+    pub(super) fn capture_family(
+        &mut self,
+        id: usize,
+        family: &CapturedFamily<'_>,
+    ) -> Result<String> {
+        let values = self.arguments(family.expressions, &Locals::new())?;
+        Ok(format!("Captured{id}({})", values.join(", ")))
+    }
+
+    fn returned_families(&self, unit: usize) -> Option<CallableLayout> {
+        let Statement::Function {
+            parameters,
+            clauses,
+            ..
+        } = &self.units[unit].statement
+        else {
+            return None;
+        };
+        let locals = parameters
+            .iter()
+            .map(|parameter| parameter.name.identifier.clone())
+            .collect::<HashSet<_>>();
+        let mut families = Vec::new();
+        for clause in clauses {
+            let mut locals = locals.clone();
+            record_pattern_names(&clause.pattern, &mut locals);
+            self.collect_returned_families(unit, &clause.body, &locals, &mut families)?;
+        }
+        families.sort_unstable();
+        families.dedup();
+        match families.as_slice() {
+            [] => None,
+            [id] => Some(CallableLayout::Captured(*id)),
+            _ => Some(CallableLayout::Join { unit, families }),
+        }
+    }
+
+    fn collect_returned_families(
+        &self,
+        unit: usize,
+        expression: &Expression,
+        locals: &HashSet<Identifier>,
+        families: &mut Vec<usize>,
+    ) -> Option<()> {
+        match &expression.kind {
+            ExpressionKind::Ascribe(_, value) => {
+                self.collect_returned_families(unit, value, locals, families)
+            }
+            ExpressionKind::Sequence(first, value) => {
+                let mut locals = locals.clone();
+                if let ExpressionKind::Bind { name, .. } = &first.kind {
+                    locals.insert(name.identifier.clone());
+                }
+                self.collect_returned_families(unit, value, &locals, families)
+            }
+            ExpressionKind::Match { clauses, .. } => {
+                for clause in clauses {
+                    let mut locals = locals.clone();
+                    record_pattern_names(&clause.pattern, &mut locals);
+                    self.collect_returned_families(unit, &clause.body, &locals, families)?;
+                }
+                Some(())
+            }
+            ExpressionKind::Reference { .. } => {
+                if reference_names(expression)
+                    .iter()
+                    .any(|name| locals.contains(name))
+                {
+                    return None;
+                }
+                let id = known_value(&self.global_bindings_at(expression, unit))?;
+                self.captured_families
+                    .contains_key(&id)
+                    .then(|| families.push(id))
+            }
+            _ => None,
+        }
+    }
+
+    fn family_of_expression(
+        &self,
+        expression: &Expression,
+        locals: &Locals,
+    ) -> Option<CallableLayout> {
+        let expression = without_ascription(expression);
+        if expression.reference_name().is_some() {
+            if reference_names(expression)
+                .iter()
+                .any(|name| locals.contains_key(name))
+            {
+                return None;
+            }
+            let id = known_value(&self.global_bindings(expression))?;
+            return self
+                .captured_families
+                .contains_key(&id)
+                .then_some(CallableLayout::Captured(id));
+        }
+        let (callee, arguments) = forwarding_call(expression)?;
+        if reference_names(callee)
+            .iter()
+            .any(|name| locals.contains_key(name))
+        {
+            return None;
+        }
+        let bindings = self.global_bindings(callee);
+        let CallTarget::Definition { unit, .. } =
+            self.exact_target(callee, arguments, locals, &bindings, |ty, i| {
+                self.argument_matches(ty, &arguments[i], locals)
+            })?
+        else {
+            return None;
+        };
+        self.returned_families(unit)
+    }
+
+    fn invoke_family_layout(
+        &mut self,
+        layout: CallableLayout,
+        receiver: &str,
+        arguments: &[Expression],
+        values: &[String],
+        locals: &Locals,
+        span: Span,
+    ) -> Result<String> {
+        match layout {
+            CallableLayout::Captured(id) => {
+                self.invoke_family(id, receiver, arguments, values, locals, span)
+            }
+            CallableLayout::Join { unit, families } => {
+                let callee = self.local();
+                let mut block = format!("{{\nlet {callee} = {receiver};\n");
+                let names = values
+                    .iter()
+                    .map(|value| {
+                        let name = self.local();
+                        writeln!(block, "let {name} = {value};").unwrap();
+                        name
+                    })
+                    .collect::<Vec<_>>();
+                writeln!(block, "match {callee} {{").unwrap();
+                for id in families {
+                    let arm = self.invoke_family(id, &callee, arguments, &names, locals, span)?;
+                    writeln!(block, "FamilyJoin{unit}::Captured{id}({callee}) => {arm},").unwrap();
+                }
+                block.push_str("}\n}");
+                Ok(block)
+            }
+        }
+    }
+
+    fn invoke_family(
+        &mut self,
+        id: usize,
+        receiver: &str,
+        arguments: &[Expression],
+        values: &[String],
+        locals: &Locals,
+        span: Span,
+    ) -> Result<String> {
+        let family = &self.captured_families[&id];
+        let mut shapes = family.shapes.clone();
+        for argument in arguments {
+            shapes.push(self.observed_scalar(argument, locals).ok_or_else(|| {
+                unsupported("the argument layout of an overloaded partial application")
+            })?);
+        }
+        let mut syntax = family.syntax.clone();
+        syntax.extend(arguments.iter().map(|argument| {
+            ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name))
+        }));
+        let catalog = self.catalog.as_ref().unwrap();
+        let Leaf::Direct { id: target, order } =
+            scalar_plan(catalog, &family.candidates, &syntax, &shapes)
+        else {
+            return Err(unsupported(
+                "an overloaded partial application without an exact scalar target",
+            ));
+        };
+        let target = CallTarget::Definition {
+            unit: target.unit,
+            name: catalog.definition(target).name.clone(),
+            order: order.into_iter().map(Some).collect(),
+        };
+        let closure = self.local();
+        let supplied = (0..shapes.len() - values.len())
+            .map(|i| format!("{closure}.{i}.clone()"))
+            .chain(values.iter().cloned())
+            .collect::<Vec<_>>();
+        let result = &self.checked[id]
+            .ty
+            .as_ref()
+            .ok_or_else(|| unsupported("an unchecked partial application"))?;
+        let call = self.lower_call(&target, result, &supplied, locals, None, span)?;
+        Ok(format!("{{\nlet {closure} = {receiver};\n{call}\n}}"))
     }
 
     fn call(
@@ -542,16 +1255,51 @@ impl Emitter<'_> {
         if unavailable {
             return Ok(missing.unwrap().1);
         }
-        let values = self.arguments(arguments, locals)?;
-        let result = if let Some(id) = known_value(&bindings) {
-            self.value_reference(id, &values)
-        } else if let Some(target) =
-            self.exact_target(reference, arguments, locals, &bindings, |domain, index| {
-                literal_matches(domain, &arguments[index])
-            })
+        if !arguments.is_empty()
+            && known_value(&bindings)
+                .and_then(|id| self.value_shapes.get(&id))
+                .and_then(Shape::alternatives)
+                .is_some_and(|shape| {
+                    !shape.is_empty() && shape.iter().all(|atom| !matches!(atom, Atom::Callable))
+                })
         {
-            self.lower_call(&target, &selected.result, &values, locals, tail, span)?
-        } else if let Some(dispatch) = self.list_dispatch(reference, arguments, locals, &bindings) {
+            return Ok(format!("fail_expected_function({})", span.start));
+        }
+        let values = self.arguments(arguments, locals)?;
+        if let CallTarget::Local(name) = &selected.target
+            && let Some(local) = locals.get(name)
+            && let Some(ty) = self.parameter_types.get(local)
+            && let Some(partial) = homogeneous_application(ty, arguments.len())
+        {
+            return Ok(self.invoke_case_ordered(
+                &local.clone(),
+                arguments,
+                &values,
+                locals,
+                (span, partial),
+            ));
+        }
+        let result = if let Some(id) = known_value(&bindings) {
+            if !arguments.is_empty() && self.captured_families.contains_key(&id) {
+                let receiver = self.value_reference(id, &[]);
+                self.invoke_family(id, &receiver, arguments, &values, locals, span)?
+            } else {
+                let value = self.value_reference(id, &values);
+                if let Some(tail) = tail.filter(|tail| tail.family_join)
+                    && arguments.is_empty()
+                    && self.captured_families.contains_key(&id)
+                {
+                    format!("FamilyJoin{}::Captured{id}({value})", tail.unit)
+                } else {
+                    value
+                }
+            }
+        } else if let Some(JoinedDispatch {
+            index,
+            id,
+            variants,
+        }) = self.joined_call_targets(reference, arguments, locals, &bindings)
+        {
             let mut block = String::from("{\n");
             let evaluated = values
                 .iter()
@@ -561,26 +1309,59 @@ impl Emitter<'_> {
                     local
                 })
                 .collect::<Vec<_>>();
-            let mut empty_arguments = evaluated.clone();
-            empty_arguments[dispatch.index] = "List::new()".into();
-            let on_empty = self.lower_call(
-                &dispatch.empty,
-                &selected.result,
-                &empty_arguments,
-                locals,
-                tail,
-                span,
-            )?;
-            let on_nonempty = self.lower_call(
-                &dispatch.nonempty,
-                &selected.result,
+            let joined = &evaluated[index];
+            writeln!(block, "match {joined} {{").unwrap();
+            for (kind, target) in variants {
+                let arm =
+                    self.lower_call(&target, &selected.result, &evaluated, locals, tail, span)?;
+                let variant = scalar_variant(kind).0;
+                writeln!(block, "ScalarJoin{id}::{variant}({joined}) => {arm},").unwrap();
+            }
+            block.push_str("}\n}");
+            block
+        } else if let Some(target) =
+            self.exact_target(reference, arguments, locals, &bindings, |domain, index| {
+                self.argument_matches(domain, &arguments[index], locals)
+            })
+        {
+            if let Some(code) = self.adapted_call(&target, arguments, &values, locals)? {
+                code
+            } else {
+                self.lower_call(&target, &selected.result, &values, locals, tail, span)?
+            }
+        } else if let Some(name) = self.definite_no_match(arguments, locals, &bindings) {
+            let mut block = String::from("{\n");
+            for value in &values {
+                writeln!(block, "let _ = {value};").unwrap();
+            }
+            writeln!(
+                block,
+                "fail_no_matching_function({}, {name:?})\n}}",
+                span.start
+            )
+            .unwrap();
+            block
+        } else if !arguments.is_empty()
+            && let Some(dispatch) = self.list_dispatch(arguments, locals, &bindings)
+        {
+            let mut block = String::from("{\n");
+            let evaluated = values
+                .iter()
+                .map(|value| {
+                    let local = self.local();
+                    writeln!(block, "let {local} = {value};").unwrap();
+                    local
+                })
+                .collect::<Vec<_>>();
+            let arm = self.emit_list_dispatch(
+                &dispatch,
+                dispatch.decision.root,
                 &evaluated,
-                locals,
+                &selected.result,
                 tail,
                 span,
             )?;
-            let list = &evaluated[dispatch.index];
-            writeln!(block, "if {list}.split_first().is_none() {{\n{on_empty}\n}} else {{\n{on_nonempty}\n}}\n}}").unwrap();
+            writeln!(block, "{arm}\n}}").unwrap();
             block
         } else if let Some(variants) = self.equivalent_targets(&selected.target, &bindings) {
             if variants.iter().all(|(_, unit)| *unit == variants[0].1) {
@@ -649,6 +1430,178 @@ impl Emitter<'_> {
         (!variants.is_empty()).then_some(variants)
     }
 
+    fn adapted_call(
+        &mut self,
+        target: &CallTarget,
+        arguments: &[Expression],
+        values: &[String],
+        locals: &Locals,
+    ) -> Result<Option<String>> {
+        let CallTarget::Definition { unit, order, .. } = target else {
+            return Ok(None);
+        };
+        let Statement::Function {
+            parameters,
+            clauses,
+            ..
+        } = &self.units[*unit].statement
+        else {
+            return Ok(None);
+        };
+        if self.adapting.contains(unit) {
+            return Ok(None);
+        }
+        let mut adapted = false;
+        let types = parameters
+            .iter()
+            .zip(order)
+            .map(|(parameter, &index)| {
+                if let Some(index) = index
+                    && let Some(actual) = self.erased_argument_type(&arguments[index], locals)
+                    && changed_instantiation(&parameter.ty, &actual)
+                {
+                    adapted = true;
+                    actual
+                } else {
+                    parameter.ty.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        if !adapted {
+            return Ok(None);
+        }
+        let names: Vec<_> = values.iter().map(|_| self.local()).collect();
+        let arranged: Vec<_> = order
+            .iter()
+            .map(|index| names[index.unwrap()].as_str())
+            .collect();
+        let mut frame = Locals::new();
+        for ((parameter, ty), name) in parameters.iter().zip(types).zip(&arranged) {
+            frame.insert(parameter.name.identifier.clone(), (*name).to_owned());
+            self.parameter_types.insert((*name).to_owned(), ty);
+        }
+        let mut block = String::from("{\n");
+        for (name, value) in names.iter().zip(values) {
+            writeln!(block, "let {name} = {value};").unwrap();
+        }
+        let scope = std::mem::replace(&mut self.scope, *unit);
+        self.adapting.insert(*unit);
+        let body = self.branches(clauses, arranged.first().copied(), &frame, None);
+        self.adapting.remove(unit);
+        self.scope = scope;
+        writeln!(block, "{}\n}}", body?).unwrap();
+        Ok(Some(block))
+    }
+
+    fn erased_argument_type(&self, expression: &Expression, locals: &Locals) -> Option<Type> {
+        if let Some(ty) = self.parameter_type_of(expression, locals) {
+            return Some(ty.clone());
+        }
+        let shape = self.observed_shape(expression, locals);
+        match shape.alternatives()? {
+            [Atom::Primitive(kind)] => Some(Term::Primitive(*kind).surface_type()),
+            [
+                Atom::Constructor {
+                    owner,
+                    name,
+                    fields,
+                },
+            ] if owner.name.as_ref() == "olasılık" && name.name.as_ref() == "varlığı" => {
+                let [Atom::Primitive(kind)] = fields.first()?.alternatives()? else {
+                    return None;
+                };
+                Some(Term::Named(owner.clone(), vec![Term::Primitive(*kind)]).surface_type())
+            }
+            [Atom::Constructor { owner, .. }]
+                if self.types.get(owner).is_some_and(|id| {
+                    matches!(&self.units[*id].statement, Statement::Type { parameters, .. } if parameters.is_empty())
+                }) =>
+            {
+                Some(Term::Named(owner.clone(), Vec::new()).surface_type())
+            }
+            [Atom::Constructor { .. } | Atom::Set | Atom::Dictionary] => {
+                // A stored value already has one concrete Rust layout.
+                let expression = without_ascription(expression);
+                if expression.reference_name().is_some() {
+                    let id = known_value(&self.global_bindings(expression))?;
+                    let term = self.checked[id].ty.as_ref()?;
+                    return (!generalized(term)).then(|| term.surface_type());
+                }
+                let (reference, arguments) = forwarding_call(expression)?;
+                let selected = self.calls.get(&std::ptr::from_ref(reference).addr())?;
+                let CallTarget::Definition { unit, .. } = selected.target else {
+                    return None;
+                };
+                let bindings = self.global_bindings(reference);
+                let CallTarget::Definition { unit: observed, .. } =
+                    self.exact_target(reference, arguments, locals, &bindings, |ty, index| {
+                        self.argument_matches(ty, &arguments[index], locals)
+                    })?
+                else {
+                    return None;
+                };
+                (unit == observed && !generalized(&selected.result))
+                    .then(|| selected.result.surface_type())
+            }
+            _ => None,
+        }
+    }
+
+    fn called_expression_type(&self, expression: &Expression, locals: &Locals) -> Option<Type> {
+        if let Some(ty) = self.parameter_type_of(expression, locals) {
+            return Some(ty.clone());
+        }
+        let expression = without_ascription(expression);
+        let reference = expression
+            .reference_name()
+            .map(|_| expression)
+            .or_else(|| forwarding_call(expression).map(|(callee, _)| callee))?;
+        let selected = self.calls.get(&std::ptr::from_ref(reference).addr())?;
+        (!generalized(&selected.result)).then(|| selected.result.surface_type())
+    }
+
+    fn definite_no_match(
+        &self,
+        arguments: &[Expression],
+        locals: &Locals,
+        bindings: &[EpochBinding],
+    ) -> Option<String> {
+        if arguments.is_empty() {
+            return None;
+        }
+        let catalog = self.catalog.as_ref()?;
+        let shapes: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.observed_shape(arg, locals))
+            .collect();
+        let syntax: Vec<_> = arguments
+            .iter()
+            .map(|arg| ArgumentSyntax::from_expression(arg, |name| locals.contains_key(name)))
+            .collect();
+        let mut name = None;
+        for entry in bindings {
+            let options = match &entry.binding {
+                Binding::Unknown => continue,
+                Binding::Functions(options) => options,
+                Binding::Value(_) => return None,
+            };
+            if plan_known(catalog, options, &syntax, |id, domain, arg| {
+                shapes[arg]
+                    .compatibility(catalog.definition(id).domains[domain])
+                    .as_bool()
+            })? != Leaf::NoMatch
+            {
+                return None;
+            }
+            let candidate = catalog.definition(*options.first()?).name;
+            if name.is_some_and(|name| name != candidate) {
+                return None;
+            }
+            name = Some(candidate);
+        }
+        name.map(ToString::to_string)
+    }
+
     fn lower_call(
         &mut self,
         target: &CallTarget,
@@ -696,7 +1649,14 @@ impl Emitter<'_> {
                         }
                     })
                     .collect();
-                let call = if let Some(tail) = tail.filter(|tail| tail.unit == *unit && !partial) {
+                let group = tail.filter(|tail| !partial && tail.group.binary_search(unit).is_ok());
+                let call = if let Some(tail) = group {
+                    let group = tail.group[0];
+                    format!(
+                        "state = TailGroup{group}::F{unit}({});\ncontinue;",
+                        arranged.join(", ")
+                    )
+                } else if let Some(tail) = tail.filter(|tail| tail.unit == *unit && !partial) {
                     tail.emitted.set(true);
                     if arranged.is_empty() {
                         "continue;".to_owned()
@@ -709,7 +1669,42 @@ impl Emitter<'_> {
                     }
                 } else {
                     let call = self.apply(*unit, name, &arranged, result, span)?;
-                    self.curry(call, &names, &unbound, result, name)?
+                    let (cases, kind) = if names.is_empty() && !unbound.is_empty() {
+                        match &self.units[*unit].statement {
+                            Statement::Function {
+                                parameters, result, ..
+                            } => {
+                                let formals = parameters
+                                    .iter()
+                                    .map(|p| p.ty.annotation.case as u8)
+                                    .collect();
+                                let kind = if !result
+                                    .as_ref()
+                                    .is_some_and(|ty| matches!(ty.kind, TypeKind::Function(..)))
+                                    && !self.checked[*unit]
+                                        .ty
+                                        .as_ref()
+                                        .is_some_and(|ty| matches!(ty, Term::Arrow(..)))
+                                {
+                                    homogeneous_parameters(parameters)
+                                } else {
+                                    None
+                                };
+                                (formals, kind)
+                            }
+                            Statement::PrimitiveFunction { parameters, .. } => (
+                                parameters
+                                    .iter()
+                                    .map(|p| p.ty.annotation.case as u8)
+                                    .collect(),
+                                homogeneous_parameters(parameters),
+                            ),
+                            _ => (Vec::new(), None),
+                        }
+                    } else {
+                        (Vec::new(), None)
+                    };
+                    self.curry(call, &names, &unbound, result, name, (&cases, kind))?
                 };
                 if values.is_empty() {
                     return Ok(call);
@@ -727,6 +1722,9 @@ impl Emitter<'_> {
     fn value_reference(&mut self, id: usize, args: &[String]) -> String {
         let value = if let Some(empty) = self.generalized_empty(id) {
             empty.to_owned()
+        } else if self.replayable_values.contains(&id) {
+            self.pending.insert(id);
+            format!("value_{id}(source_file)")
         } else {
             self.pending.insert(id);
             format!("VALUE_{id}.with(|cell| cell.get().unwrap().clone())")
@@ -755,6 +1753,50 @@ impl Emitter<'_> {
         block
     }
 
+    fn invoke_case_ordered(
+        &mut self,
+        callee: &str,
+        arguments: &[Expression],
+        values: &[String],
+        locals: &Locals,
+        (span, partial): (Span, bool),
+    ) -> String {
+        let cases = arguments
+            .iter()
+            .map(|argument| {
+                let syntax =
+                    ArgumentSyntax::from_expression(argument, |name| locals.contains_key(name));
+                format!(
+                    "case_order::Syntax {{ primary: {}, available: {}, flexible: {} }}",
+                    syntax.primary(),
+                    syntax.available(),
+                    syntax.flexible()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names: Vec<_> = arguments.iter().map(|_| self.local()).collect();
+        let applied = names.iter().fold(callee.to_owned(), |function, argument| {
+            format!("({function}).invoke(source_file, {argument})")
+        });
+        let names = names.join(", ");
+        let values = values.join(", ");
+        let start = span.start;
+        let cases_var = self.local();
+        let values_var = self.local();
+        let body = if partial {
+            format!(
+                "let [{names}] = {values_var}.clone();\nlet continuation = {applied};\n{callee}.retain_partial(continuation, &{cases_var}, &{values_var}, {start})"
+            )
+        } else {
+            format!(
+                "if let Some(result) = {callee}.finish_cases(source_file, &{cases_var}, &{values_var}, {start}) {{ result }} else {{\n\
+                 let [{names}] = {callee}.case_order({cases_var}, {values_var}, {start});\n{applied}\n}}"
+            )
+        };
+        format!("{{\nlet {cases_var} = [{cases}];\nlet {values_var} = [{values}];\n{body}\n}}")
+    }
+
     fn curry(
         &mut self,
         mut body: String,
@@ -762,6 +1804,7 @@ impl Emitter<'_> {
         unbound: &[String],
         term: &Term,
         function: &Identifier,
+        (cases, homogeneous): (&[u8], Option<PrimitiveType>),
     ) -> Result<String> {
         let mut result = term;
         let mut domains = Vec::with_capacity(unbound.len());
@@ -779,7 +1822,19 @@ impl Emitter<'_> {
             result = image;
         }
         let function = function.to_string();
+        let homogeneous = homogeneous.map_or_else(String::new, |kind| {
+            let input = scalar_variant(kind).1;
+            let arity = cases.len();
+            let bindings = unbound.join(", ");
+            format!(
+                ".with_homogeneous(homogeneous::Homogeneous::new(&{cases:?}, move |source_file: &str, ordered: Vec<{input}>| {{\n\
+                 let [{bindings}] = <[{input}; {arity}]>::try_from(ordered).unwrap_or_else(|_| unreachable!());\n\
+                 Box::new({body})\n}}))"
+            )
+        });
         for (index, (name, domain)) in unbound.iter().zip(domains).enumerate().rev() {
+            let homogeneous = if index == 0 { homogeneous.as_str() } else { "" };
+            let cases = if index == 0 { cases } else { &[] };
             let captures: String = if index == 0 {
                 String::new()
             } else {
@@ -790,7 +1845,7 @@ impl Emitter<'_> {
                     .collect()
             };
             body = format!(
-                "{{\n{captures}Callable::new({function:?}, move |source_file: &str, {name}: {domain}| {{\n{body}\n}})\n}}"
+                "{{\n{captures}Callable::new({function:?}, &{cases:?}, move |source_file: &str, {name}: {domain}| {{\n{body}\n}}){homogeneous}\n}}"
             );
         }
         Ok(body)
@@ -805,19 +1860,20 @@ impl Emitter<'_> {
         span: Span,
     ) -> Result<String> {
         match &self.units[unit].statement {
-            Statement::Type { name: owner, .. } => {
+            Statement::Type {
+                name: owner,
+                constructors,
+                ..
+            } => {
                 if self.units[unit].path.starts_with(BUILTIN_ROOT)
                     && let Some(constructor) = builtin_constructor(&owner.identifier, name, args)
                 {
                     return Ok(constructor);
                 }
-                let &(id, variant) = self
-                    .constructors
-                    .get(name)
+                let variant = constructors
+                    .iter()
+                    .position(|constructor| &constructor.name.identifier == name)
                     .ok_or_else(|| unsupported(name))?;
-                if id != unit {
-                    return Err(unsupported(format!("ambiguous constructor {name}")));
-                }
                 self.pending.insert(unit);
                 Ok(format!("Rc::new(T{unit}::V{variant}({}))", args.join(", ")))
             }
@@ -859,6 +1915,9 @@ impl Emitter<'_> {
         let mut out = String::new();
         let subject = subject.ok_or_else(|| unsupported("a clause without a subject"))?;
         let borrowed = self.local();
+        if let Some(ty) = self.parameter_types.get(subject).cloned() {
+            self.parameter_types.insert(borrowed.clone(), ty);
+        }
         writeln!(out, "let {borrowed} = &{subject};").unwrap();
         for clause in clauses {
             let mut frame = locals.clone();
@@ -871,6 +1930,9 @@ impl Emitter<'_> {
                 &mut checks,
                 &mut bindings,
             )?;
+            if checks.iter().any(|check| check == "false") {
+                continue;
+            }
             let body = self.emit_expression(&clause.body, &frame, tail)?;
             if checks.is_empty() {
                 writeln!(out, "{{\n{bindings}{body}\n}}").unwrap();
@@ -900,6 +1962,9 @@ impl Emitter<'_> {
             PatternKind::Variable(name) => {
                 let local = self.local();
                 writeln!(bindings, "let {local} = (*{subject}).clone();").unwrap();
+                if let Some(ty) = self.parameter_types.get(subject).cloned() {
+                    self.parameter_types.insert(local.clone(), ty);
+                }
                 locals.insert(name.clone(), local);
             }
             PatternKind::Literal(value) => tests.push(format!("*{subject} == {}", literal(value))),
@@ -915,15 +1980,34 @@ impl Emitter<'_> {
                 tests.push(format!("{tail}.split_first().is_none()"));
             }
             PatternKind::Constructor(name, children) => {
-                let &(unit, variant) = self
-                    .constructors
-                    .get(name)
-                    .ok_or_else(|| unsupported(name))?;
+                let actual = self
+                    .parameter_types
+                    .get(subject)
+                    .and_then(nominal_owner)
+                    .and_then(|name| self.types.get(name))
+                    .copied();
+                let (unit, variant) = if let Some(unit) = actual
+                    && let Statement::Type { constructors, .. } = &self.units[unit].statement
+                {
+                    let Some(variant) = constructors.iter().position(|constructor| {
+                        name.matches(&constructor.name.identifier)
+                            && children.len() == constructor.fields.len()
+                    }) else {
+                        tests.push("false".into());
+                        return Ok(());
+                    };
+                    (unit, variant)
+                } else {
+                    *self
+                        .constructors
+                        .get(name)
+                        .ok_or_else(|| unsupported(name))?
+                };
                 let variables: Vec<_> = children.iter().map(|_| self.local()).collect();
                 let Statement::Type {
                     name: owner,
+                    parameters,
                     constructors,
-                    ..
                 } = &self.units[unit].statement
                 else {
                     unreachable!()
@@ -940,6 +2024,31 @@ impl Emitter<'_> {
                     .iter()
                     .map(|&index| variables[index].as_str())
                     .collect();
+                let substitution = self
+                    .parameter_types
+                    .get(subject)
+                    .and_then(|ty| {
+                        let TypeKind::Application(_, actual) = &ty.kind else {
+                            return None;
+                        };
+                        Some(
+                            parameters
+                                .iter()
+                                .zip(actual)
+                                .filter_map(|(parameter, value)| {
+                                    let TypeKind::Variable(name) = &parameter.kind else {
+                                        return None;
+                                    };
+                                    Some((name.clone(), value.clone()))
+                                })
+                                .collect::<HashMap<_, _>>(),
+                        )
+                    })
+                    .unwrap_or_default();
+                for (field, ty) in fields.iter().zip(&constructors[variant].fields) {
+                    self.parameter_types
+                        .insert((*field).to_owned(), substitute_type(ty, &substitution));
+                }
                 if self.units[unit].path.starts_with(BUILTIN_ROOT)
                     && let Some(test) = builtin_pattern(&owner.identifier, name, subject, &fields)
                 {
@@ -1026,6 +2135,30 @@ impl Emitter<'_> {
     }
 }
 
+pub(super) fn tail_group(output: &mut String, group: usize, arms: BTreeMap<usize, TailArm>) {
+    writeln!(output, "\nenum TailGroup{group} {{").unwrap();
+    for (unit, arm) in &arms {
+        writeln!(output, "F{unit}({}),", arm.parameter_types.join(", ")).unwrap();
+    }
+    let result = &arms[&group].return_type;
+    writeln!(
+        output,
+        "}}\nfn run_tail_{group}(source_file: &str, mut state: TailGroup{group}) -> {result} {{\n\
+         loop {{\nreturn match state {{"
+    )
+    .unwrap();
+    for (unit, arm) in arms {
+        writeln!(
+            output,
+            "TailGroup{group}::F{unit}({}) => {{\n{}\n}},",
+            arm.value_names.join(", "),
+            arm.body
+        )
+        .unwrap();
+    }
+    output.push_str("};\n}\n}\n");
+}
+
 // Lower the bundled definitions to equivalent iterations over typed lists.
 fn list_operation(name: &Identifier, args: &[String]) -> Option<String> {
     match (name.qualifiers.as_slice(), name.name.as_ref(), args) {
@@ -1093,6 +2226,52 @@ fn same_type(left: &Type, right: &Type) -> bool {
         }
 }
 
+fn nominal_owner(ty: &Type) -> Option<&Identifier> {
+    match &ty.kind {
+        TypeKind::Named(name) => Some(name),
+        TypeKind::Application(head, _) => nominal_owner(head),
+        _ => None,
+    }
+}
+
+fn substitute_type(ty: &Type, substitutions: &HashMap<Identifier, Type>) -> Type {
+    let kind = match &ty.kind {
+        TypeKind::Variable(name) | TypeKind::Rigid(name) => substitutions
+            .get(name)
+            .map_or_else(|| ty.kind.clone(), |ty| ty.kind.clone()),
+        TypeKind::Application(head, items) => TypeKind::Application(
+            Box::new(substitute_type(head, substitutions)),
+            items
+                .iter()
+                .map(|item| substitute_type(item, substitutions))
+                .collect(),
+        ),
+        TypeKind::Function(input, output) => TypeKind::Function(
+            Box::new(substitute_type(input, substitutions)),
+            Box::new(substitute_type(output, substitutions)),
+        ),
+        _ => ty.kind.clone(),
+    };
+    Type {
+        annotation: ty.annotation,
+        kind,
+    }
+}
+
+fn changed_instantiation(formal: &Type, actual: &Type) -> bool {
+    let (TypeKind::Application(expected, formal), TypeKind::Application(observed, actual)) =
+        (&formal.kind, &actual.kind)
+    else {
+        return false;
+    };
+    matches!((&expected.kind, &observed.kind), (TypeKind::Named(left), TypeKind::Named(right)) if left == right)
+        && formal.iter().zip(actual).any(|(formal, actual)| {
+            matches!(formal.kind, TypeKind::Primitive(_))
+                && matches!(actual.kind, TypeKind::Primitive(_))
+                && formal.kind != actual.kind
+        })
+}
+
 fn retarget(target: &CallTarget, unit: usize) -> CallTarget {
     let CallTarget::Definition { name, order, .. } = target else {
         unreachable!("only a definition can be retargeted")
@@ -1102,6 +2281,134 @@ fn retarget(target: &CallTarget, unit: usize) -> CallTarget {
         name: name.clone(),
         order: order.clone(),
     }
+}
+
+fn generalized(term: &Term) -> bool {
+    match term {
+        Term::Variable(_) | Term::Generic(_) | Term::Rigid(_) => true,
+        Term::Named(_, arguments) => arguments.iter().any(generalized),
+        Term::Arrow(domain, result) => generalized(domain) || generalized(result),
+        Term::Primitive(_) => false,
+    }
+}
+
+pub(super) fn literal_branch_result(clauses: &[Clause]) -> Option<PrimitiveType> {
+    fn result(expression: &Expression) -> Option<PrimitiveType> {
+        match &expression.kind {
+            ExpressionKind::Literal(value) => Some(value.primitive_type()),
+            ExpressionKind::Ascribe(_, value) | ExpressionKind::Sequence(_, value) => result(value),
+            ExpressionKind::Match { clauses, .. } => literal_branch_result(clauses),
+            _ => None,
+        }
+    }
+    let first = result(&clauses.first()?.body)?;
+    clauses
+        .iter()
+        .skip(1)
+        .all(|clause| result(&clause.body) == Some(first))
+        .then_some(first)
+}
+
+fn without_ascription(mut expression: &Expression) -> &Expression {
+    while let ExpressionKind::Ascribe(_, value) = &expression.kind {
+        expression = value;
+    }
+    expression
+}
+
+fn verified_scalar_result(statement: &Statement) -> Option<PrimitiveType> {
+    let Statement::Function {
+        parameters,
+        clauses,
+        ..
+    } = statement
+    else {
+        return None;
+    };
+    if let Some(kind) = literal_branch_result(clauses) {
+        return Some(kind);
+    }
+    let [clause] = clauses.as_slice() else {
+        return None;
+    };
+    if !matches!(clause.pattern.kind, PatternKind::Wildcard) {
+        return None;
+    }
+    let body = without_ascription(&clause.body);
+    body.reference_name()?;
+    let names = reference_names(body);
+    let parameter = names.iter().find_map(|name| {
+        parameters
+            .iter()
+            .find(|parameter| &parameter.name.identifier == name)
+    })?;
+    match parameter.ty.kind {
+        TypeKind::Primitive(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+fn scalar_variant(kind: PrimitiveType) -> (&'static str, &'static str) {
+    match kind {
+        PrimitiveType::Integer => ("Integer", "Integer"),
+        PrimitiveType::Float => ("Float", "f64"),
+        PrimitiveType::String => ("Text", "Rc<str>"),
+        PrimitiveType::Character => ("Character", "char"),
+    }
+}
+
+fn family_join_type(unit: usize, families: &[usize]) -> String {
+    let mut declaration = format!("\n#[derive(Clone)]\nenum FamilyJoin{unit} {{\n");
+    for family in families {
+        writeln!(declaration, "Captured{family}(Captured{family}),").unwrap();
+    }
+    writeln!(
+        declaration,
+        "}}\nimpl KipKey for FamilyJoin{unit} {{\nfn kip_key(&self) -> String {{\nmatch self {{"
+    )
+    .unwrap();
+    for family in families {
+        writeln!(
+            declaration,
+            "Self::Captured{family}(value) => value.kip_key(),"
+        )
+        .unwrap();
+    }
+    declaration.push_str("}\n}\n}\n");
+    declaration
+}
+
+fn record_pattern_names(pattern: &Pattern, names: &mut HashSet<Identifier>) {
+    match &pattern.kind {
+        PatternKind::Variable(name) => {
+            names.insert(name.clone());
+        }
+        PatternKind::Constructor(_, children) | PatternKind::List(children) => {
+            for child in children {
+                record_pattern_names(child, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scalar_join_type(id: usize, join: &ScalarJoin) -> String {
+    let mut declaration = format!("\n#[derive(Clone)]\nenum ScalarJoin{id} {{\n");
+    for &kind in &join.kinds {
+        let (variant, ty) = scalar_variant(kind);
+        writeln!(declaration, "{variant}({ty}),").unwrap();
+    }
+    writeln!(
+        declaration,
+        "}}\nimpl KipKey for ScalarJoin{id} {{\nfn kip_key(&self) -> String {{\nmatch self {{"
+    )
+    .unwrap();
+    for &kind in &join.kinds {
+        let (variant, _) = scalar_variant(kind);
+        writeln!(declaration, "Self::{variant}(value) => value.kip_key(),").unwrap();
+    }
+    declaration.push_str("}\n}\n}\n");
+    declaration
 }
 
 fn primitive_list_element(ty: &Type) -> Option<PrimitiveType> {
@@ -1121,56 +2428,40 @@ fn primitive_list_element(ty: &Type) -> Option<PrimitiveType> {
     }
 }
 
+fn homogeneous_application(mut ty: &Type, arity: usize) -> Option<bool> {
+    let mut first = None;
+    let mut count = 0;
+    while let TypeKind::Function(domain, result) = &ty.kind {
+        let TypeKind::Primitive(kind) = domain.kind else {
+            return None;
+        };
+        if *first.get_or_insert(kind) != kind {
+            return None;
+        }
+        count += 1;
+        ty = result;
+    }
+    (arity != 0 && arity <= count).then_some(arity < count)
+}
+
+fn homogeneous_parameters(parameters: &[crate::ast::Parameter]) -> Option<PrimitiveType> {
+    if parameters.len() < 2 {
+        return None;
+    }
+    let TypeKind::Primitive(kind) = parameters.first()?.ty.kind else {
+        return None;
+    };
+    parameters[1..]
+        .iter()
+        .all(|parameter| parameter.ty.kind == TypeKind::Primitive(kind))
+        .then_some(kind)
+}
+
 fn primitive_matches(ty: &Type, input: PrimitiveType) -> bool {
     match ty.kind {
         TypeKind::Primitive(expected) => expected == input,
         TypeKind::Variable(_) | TypeKind::Rigid(_) => true,
         _ => false,
-    }
-}
-
-fn list_matches(ty: &Type, element: Option<PrimitiveType>) -> Option<bool> {
-    let list = Identifier::simple("liste");
-    match &ty.kind {
-        TypeKind::Variable(_) | TypeKind::Rigid(_) => Some(true),
-        TypeKind::Named(name) => Some(name.matches(&list)),
-        TypeKind::Application(head, fields) => {
-            if !matches!(&head.kind, TypeKind::Named(name) if name.matches(&list)) {
-                return Some(false);
-            }
-            Some(match (fields.as_slice(), element) {
-                ([ty], Some(element)) => primitive_matches(ty, element),
-                _ => true,
-            })
-        }
-        _ => Some(false),
-    }
-}
-
-// These shapes are a property of the expression itself. A checker-selected
-// result cannot establish a shape when another overload may run.
-fn literal_matches(ty: &Type, expression: &Expression) -> Option<bool> {
-    if matches!(ty.kind, TypeKind::Rigid(_) | TypeKind::Variable(_)) {
-        return Some(true);
-    }
-    match &expression.kind {
-        ExpressionKind::Ascribe(_, value) => literal_matches(ty, value),
-        ExpressionKind::Literal(value) => Some(primitive_matches(ty, value.primitive_type())),
-        ExpressionKind::List(items) => match &ty.kind {
-            TypeKind::Named(name) => Some(name.matches(&Identifier::simple("liste"))),
-            TypeKind::Application(head, fields) => {
-                if !matches!(&head.kind, TypeKind::Named(name) if name.matches(&Identifier::simple("liste")))
-                {
-                    return Some(false);
-                }
-                match (fields.as_slice(), items.first()) {
-                    ([element], Some(value)) => literal_matches(element, value),
-                    _ => Some(true),
-                }
-            }
-            _ => Some(false),
-        },
-        _ => None,
     }
 }
 

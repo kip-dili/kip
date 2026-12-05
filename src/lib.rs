@@ -2,6 +2,7 @@
 
 pub mod ast;
 mod cache;
+mod case_order;
 pub mod cli;
 mod cli_debug;
 pub mod codegen;

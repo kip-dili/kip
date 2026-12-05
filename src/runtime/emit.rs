@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::rc::Rc;
 
 use crate::ast::{
     Annotation, Expression, ExpressionKind, Identifier, Literal, Pattern, PatternKind, Statement,
@@ -14,7 +13,7 @@ use crate::names::{infinitive_stem, reference_names};
 use crate::source::Span;
 
 use super::lowered::{self, Binding, Executable, ExecutableClause, Kind, Reference};
-use super::{Argument, ArgumentCases, arrange_call, constructed, literal_value};
+use super::{constructed, literal_value, probe_argument_order, value_matches};
 
 pub(crate) struct Specializations {
     pub(crate) source: String,
@@ -34,25 +33,19 @@ pub(crate) fn probe_scalar_call(
     }
     let truth = constructed("yanlış", "doğruluk", Vec::new());
     let integer = literal_value(Literal::Integer(Default::default()));
-    let arguments: Vec<_> = expressions
-        .iter()
-        .zip(boolean)
-        .map(|(expression, boolean)| Argument {
-            value: Rc::clone(if boolean { &truth } else { &integer }),
-            cases: ArgumentCases::from_expression(expression),
-            flexible: match expression.kind {
-                ExpressionKind::Apply { .. } => true,
-                ExpressionKind::Reference { .. } => {
-                    reference_names(expression).iter().any(&is_local)
-                }
-                _ => false,
-            },
-        })
-        .collect();
-    let domains: Vec<_> = domains.iter().map(|&domain| domain.clone()).collect();
-    let mut order = vec![0; domains.len()];
-    let score = arrange_call(&domains, &arguments, &mut order, constructor)?;
-    Some((score, order))
+    let shapes: Vec<_> = boolean.collect();
+    probe_argument_order(
+        domains,
+        expressions,
+        is_local,
+        constructor,
+        |domain, argument| {
+            value_matches(
+                domains[domain],
+                if shapes[argument] { &truth } else { &integer },
+            )
+        },
+    )
 }
 
 pub(crate) fn standalone_rust(
@@ -81,6 +74,7 @@ pub(crate) fn standalone_rust(
         include_str!("../compiler/standalone/integer.rs"),
     );
     embedded_module(&mut output, "source", include_str!("../source.rs"));
+    embedded_module(&mut output, "case_order", include_str!("../case_order.rs"));
     embedded_module(&mut output, "ast", include_str!("../ast.rs"));
     letter_table(&mut output);
     output.push_str("\nmod runtime {\n");

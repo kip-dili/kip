@@ -1,8 +1,14 @@
 //! Emit typed Rust for the subset whose Kip operations can be lowered directly.
 mod certify;
+mod decision;
 mod dispatch;
 mod emit;
+mod families;
+mod invocation;
 mod primitive;
+mod scalar_joins;
+mod shapes;
+mod tail_groups;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -15,6 +21,10 @@ use crate::typecheck::{Checked, Checker, ResolvedCall};
 
 use certify::ScalarResult;
 use dispatch::Catalog;
+use families::CapturedFamily;
+use scalar_joins::ScalarJoin;
+use shapes::Shape;
+use tail_groups::TailGroups;
 
 use super::Result;
 
@@ -65,10 +75,22 @@ pub(super) fn rust(
             writeln!(main, "{error};").unwrap();
             break;
         }
-        if initialize && compiler.generalized_empty(id).is_some() {
+        if initialize {
+            let shape = compiler.observed_shape(expression, &HashMap::new());
+            compiler.value_shapes.insert(id, shape);
+        }
+        if initialize && compiler.generalized_value(id) {
+            compiler.replayable_values.insert(id);
             continue;
         }
-        let value = compiler.expression(expression, &HashMap::new())?;
+        if !initialize && compiler.discarded_capture(expression) {
+            continue;
+        }
+        let value = if let Some(family) = compiler.captured_families.get(&id).cloned() {
+            compiler.capture_family(id, &family)?
+        } else {
+            compiler.expression(expression, &HashMap::new())?
+        };
         if initialize {
             compiler.pending.insert(id);
             writeln!(
@@ -87,7 +109,11 @@ pub(super) fn rust(
     );
     output.push_str("mod integer {\n");
     output.push_str(include_str!("standalone/integer.rs"));
-    output.push_str("\n}\nuse integer::Integer;\nmod support {\n");
+    output.push_str("\n}\nuse integer::Integer;\nmod case_order {\n");
+    output.push_str(include_str!("../case_order.rs"));
+    output.push_str("\n}\nmod homogeneous {\n");
+    output.push_str(include_str!("standalone/homogeneous.rs"));
+    output.push_str("\n}\nmod support {\n");
     output.push_str(include_str!("standalone/support.rs"));
     output.push_str("\n}\nuse support::{Callable, List};\nmod primitive_support {\n");
     output.push_str(include_str!("standalone/primitive_support.rs"));
@@ -199,12 +225,19 @@ struct Emitter<'a> {
     checked: &'a [Checked],
     calls: HashMap<usize, &'a ResolvedCall>,
     catalog: Option<Catalog<'a>>,
+    scalar_joins: BTreeMap<usize, ScalarJoin>,
+    captured_families: BTreeMap<usize, CapturedFamily<'a>>,
+    value_shapes: HashMap<usize, Shape>,
+    adapting: HashSet<usize>,
     scope: usize,
+    tail_groups: TailGroups,
+    tail_arms: BTreeMap<usize, BTreeMap<usize, emit::TailArm>>,
     function_generics: BTreeMap<Identifier, String>,
     parameter_types: HashMap<String, Type>,
     types: HashMap<Identifier, usize>,
     constructors: HashMap<Identifier, (usize, usize)>,
     values: HashMap<Identifier, usize>,
+    replayable_values: BTreeSet<usize>,
     pending: BTreeSet<usize>,
     emitted: BTreeSet<usize>,
     uses_letter_ranges: bool,
@@ -217,21 +250,41 @@ impl<'a> Emitter<'a> {
         checked: &'a [Checked],
         standalone: bool,
     ) -> Result<Self> {
+        let calls = checked
+            .iter()
+            .flat_map(|unit| &unit.calls)
+            .map(|call| (call.site, call))
+            .collect();
+        let tail_groups = if standalone {
+            TailGroups::build(units, checked, &calls)
+        } else {
+            TailGroups::default()
+        };
+        let catalog = standalone.then(|| Catalog::new(units));
+        let scalar_joins = catalog.as_ref().map_or_else(BTreeMap::new, |catalog| {
+            scalar_joins::analyze(units, catalog)
+        });
+        let captured_families = catalog
+            .as_ref()
+            .map_or_else(BTreeMap::new, |catalog| families::analyze(units, catalog));
         let mut emitter = Self {
             units,
             checked,
-            calls: checked
-                .iter()
-                .flat_map(|unit| &unit.calls)
-                .map(|call| (call.site, call))
-                .collect(),
-            catalog: standalone.then(|| Catalog::new(units)),
+            calls,
+            catalog,
+            scalar_joins,
+            captured_families,
+            value_shapes: HashMap::new(),
+            adapting: HashSet::new(),
             scope: 0,
+            tail_groups,
+            tail_arms: BTreeMap::new(),
             function_generics: BTreeMap::new(),
             parameter_types: HashMap::new(),
             types: HashMap::new(),
             constructors: HashMap::new(),
             values: HashMap::new(),
+            replayable_values: BTreeSet::new(),
             pending: BTreeSet::new(),
             emitted: BTreeSet::new(),
             uses_letter_ranges: false,
@@ -269,6 +322,9 @@ impl<'a> Emitter<'a> {
                 self.parameter_types.clear();
                 output.push_str(&self.definition(id)?);
             }
+        }
+        for (group, arms) in std::mem::take(&mut self.tail_arms) {
+            emit::tail_group(output, group, arms);
         }
         Ok(())
     }
