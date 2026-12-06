@@ -65,6 +65,32 @@ fn assert_javascript_modes(root: &Path, expected: &[u8]) {
 }
 
 #[test]
+fn javascript_reuses_nested_match_tables_with_the_current_scope() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("yardımcı.kip"),
+        "(bu tam-sayının) (işaret tam-sayısı),\n\
+           (bunla 0'ın eşitliği) doğruysa, 77;\n\
+           değilse, ((bunla 1'in eşitliği) doğruysa, 88; değilse, budur).\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("program.kip"),
+        "yardımcıyı yükle.\n\
+         (0'ın işaretini) yaz.\n\
+         (2'nin işaretini) yaz.\n\
+         (1'in işaretini) yaz.\n\
+         (3'ün işaretini) yaz.\n\
+         ((4'ün işareti) dörtse, 55; değilse, 99) yaz.\n",
+    )
+    .unwrap();
+    let expected = b"77\n2\n88\n3\n55\n";
+    assert_eq!(interpret(root), expected);
+    assert_javascript_modes(root, expected);
+}
+
+#[test]
 fn javascript_numeric_conversions_match_the_interpreter() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

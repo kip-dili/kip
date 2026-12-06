@@ -46,6 +46,8 @@ pub fn javascript_modules(
 }
 
 fn emit_statements(output: &mut String, statements: &[SourceStatement]) {
+    let definitions_start = output.len();
+    let mut match_tables = 0;
     let mut previous = None;
     for unit in statements {
         if previous != Some(unit.path.as_path()) {
@@ -81,12 +83,15 @@ fn emit_statements(output: &mut String, statements: &[SourceStatement]) {
                                 },
                             body,
                         },
-                    ] => expression(body, true),
+                    ] => expression(body, true, &mut match_tables),
                     _ => {
                         let subject = parameters.first().map_or("null".into(), |parameter| {
                             format!("e.get({})", json!(parameter.name.identifier.to_string()))
                         });
-                        format!("k.choose(e, {subject}, {})", clauses_js(clauses))
+                        format!(
+                            "k.choose(e, {subject}, {})",
+                            clauses_js(clauses, &mut match_tables)
+                        )
                     }
                 };
                 writeln!(
@@ -121,7 +126,7 @@ fn emit_statements(output: &mut String, statements: &[SourceStatement]) {
                     output,
                     "{{ const e = k.globals; k.globals.set({}, {}); }}",
                     json!(name.identifier.to_string()),
-                    expression(value, false),
+                    expression(value, false, &mut match_tables),
                 )
                 .unwrap();
             }
@@ -129,12 +134,19 @@ fn emit_statements(output: &mut String, statements: &[SourceStatement]) {
                 writeln!(
                     output,
                     "{{ const e = k.globals; {}; }}",
-                    expression(value, false)
+                    expression(value, false, &mut match_tables)
                 )
                 .unwrap();
             }
             Statement::Import { .. } | Statement::PrimitiveType { .. } => (),
         }
+    }
+    if match_tables != 0 {
+        let mut declarations = String::new();
+        for index in 0..match_tables {
+            writeln!(declarations, "let match_{index};").unwrap();
+        }
+        output.insert_str(definitions_start, &declarations);
     }
 }
 
@@ -172,7 +184,7 @@ fn ty(value: &Type) -> Value {
     }
 }
 
-fn expression(value: &Expression, tail: bool) -> String {
+fn expression(value: &Expression, tail: bool, match_tables: &mut usize) -> String {
     let code = match &value.kind {
         ExpressionKind::Literal(value) => return literal(value),
         ExpressionKind::List(items) => {
@@ -180,7 +192,7 @@ fn expression(value: &Expression, tail: bool) -> String {
                 "k.list([{}])",
                 items
                     .iter()
-                    .map(|item| expression(item, false))
+                    .map(|item| expression(item, false, match_tables))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -198,7 +210,7 @@ fn expression(value: &Expression, tail: bool) -> String {
             let callee = if function.reference_name().is_some() {
                 format!("k.resolve(e, {})", reference_names_js(function))
             } else {
-                expression(function, false)
+                expression(function, false, match_tables)
             };
             let args = arguments
                 .iter()
@@ -215,13 +227,17 @@ fn expression(value: &Expression, tail: bool) -> String {
                         }
                         _ => "false".into(),
                     };
-                    format!("[{}, {}, {flexible}]", expression(arg, false), json!(cases))
+                    format!(
+                        "[{}, {}, {flexible}]",
+                        expression(arg, false, match_tables),
+                        json!(cases)
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("k.call({callee}, [{args}])")
         }
-        ExpressionKind::Ascribe(_, inner) => return expression(inner, tail),
+        ExpressionKind::Ascribe(_, inner) => return expression(inner, tail, match_tables),
         ExpressionKind::Bind { .. } => "k.bindingError()".into(),
         ExpressionKind::Sequence(left, right) => {
             let (name, value) = match &left.kind {
@@ -233,15 +249,15 @@ fn expression(value: &Expression, tail: bool) -> String {
             format!(
                 "k.sequence(e, {}, {}, async e => {})",
                 json!(name),
-                expression(value, false),
-                expression(right, true)
+                expression(value, false, match_tables),
+                expression(right, true, match_tables)
             )
         }
         ExpressionKind::Match { scrutinee, clauses } => {
             format!(
                 "k.choose(e, {}, {})",
-                expression(scrutinee, false),
-                clauses_js(clauses)
+                expression(scrutinee, false, match_tables),
+                clauses_js(clauses, match_tables)
             )
         }
     };
@@ -259,18 +275,22 @@ fn reference_names_js(expression: &Expression) -> Value {
         .collect()
 }
 
-fn clauses_js(clauses: &[Clause]) -> String {
+fn clauses_js(clauses: &[Clause], match_tables: &mut usize) -> String {
+    let index = *match_tables;
+    *match_tables += 1;
     let clauses = clauses
         .iter()
         .map(|clause| {
             format!(
                 "[{}, async e => {}]",
                 pattern(&clause.pattern),
-                expression(&clause.body, true)
+                expression(&clause.body, true, match_tables)
             )
         })
         .collect::<Vec<_>>();
-    format!("[{}]", clauses.join(", "))
+    // Pattern descriptors and branch functions only capture this module's
+    // runtime. The current lexical scope is still supplied to each branch.
+    format!("(match_{index} ??= [{}])", clauses.join(", "))
 }
 
 fn pattern(value: &Pattern) -> String {
