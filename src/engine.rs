@@ -625,6 +625,7 @@ fn parser_fingerprint() -> u64 {
             include_str!("ast.rs"),
             include_str!("lexer.rs"),
             include_str!("morphology.rs"),
+            include_str!("morphology/table.rs"),
             include_str!("names.rs"),
             include_str!("parser.rs"),
             include_str!("parser/expressions.rs"),
@@ -633,7 +634,7 @@ fn parser_fingerprint() -> u64 {
         ] {
             source.hash(&mut fingerprint);
         }
-        include_bytes!("../vendor/trmorph.fst").hash(&mut fingerprint);
+        env!("KIP_TRMORPH_FINGERPRINT").hash(&mut fingerprint);
         fingerprint.finish()
     })
 }

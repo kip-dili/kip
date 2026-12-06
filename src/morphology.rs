@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use flate2::read::GzDecoder;
+mod table;
+
+use table::{Arc, State, Table};
 
 use crate::ast::Case;
 
@@ -13,20 +15,6 @@ const EPSILON: u16 = 0;
 const UNKNOWN: u16 = 1;
 const IDENTITY: u16 = 2;
 const RESULT_LIMIT: usize = 50;
-
-#[derive(Debug, Clone, Copy)]
-struct Arc {
-    upper: u16,
-    lower: u16,
-    target: u32,
-}
-
-#[derive(Debug)]
-struct State {
-    first_arc: u32,
-    accepts: bool,
-    index: Option<NonZeroU32>,
-}
 
 #[derive(Debug, Default)]
 struct ArcIndex {
@@ -122,7 +110,8 @@ impl Morphology {
         static BUNDLED: OnceLock<Result<Morphology, String>> = OnceLock::new();
         BUNDLED
             .get_or_init(|| {
-                Self::from_gzip(&include_bytes!("../vendor/trmorph.fst")[..])
+                Table::decode(include_bytes!(concat!(env!("OUT_DIR"), "/trmorph.bin")))
+                    .map(Self::from_table)
                     .map_err(|error| error.to_string())
             })
             .as_ref()
@@ -130,146 +119,23 @@ impl Morphology {
     }
 
     pub fn from_gzip(reader: impl Read) -> io::Result<Self> {
-        let mut text = String::new();
-        GzDecoder::new(reader).read_to_string(&mut text)?;
-        Self::parse(&text)
+        Table::from_gzip(reader).map(Self::from_table)
     }
 
-    fn parse(text: &str) -> io::Result<Self> {
-        let mut lines = text.split_terminator('\n');
-        if lines.next() != Some("##foma-net 1.0##") || lines.next() != Some("##props##") {
-            return Err(invalid("missing Foma header"));
-        }
-        let properties = lines
-            .next()
-            .ok_or_else(|| invalid("missing Foma properties"))?;
-        let mut fields = properties.split_ascii_whitespace();
-        let [arity, arc_count, state_count] = [
-            next_count(&mut fields)?,
-            next_count(&mut fields)?,
-            next_count(&mut fields)?,
-        ];
-        if !matches!(arity, 1 | 2)
-            || state_count == 0
-            || state_count > text.len()
-            || arc_count > text.len()
-            || lines.next() != Some("##sigma##")
-        {
-            return Err(invalid("invalid Foma properties or alphabet header"));
-        }
-
-        let mut alphabet: Vec<Option<String>> = Vec::new();
+    fn from_table(
+        Table {
+            alphabet,
+            mut states,
+            arcs,
+        }: Table,
+    ) -> Self {
         let mut trie = vec![TrieNode::default()];
-        loop {
-            let line = lines
-                .next()
-                .ok_or_else(|| invalid("missing Foma state table"))?;
-            if line == "##states##" {
-                break;
-            }
-            if line.is_empty() {
-                continue;
-            }
-            let (index, symbol) = line
-                .split_once(' ')
-                .ok_or_else(|| invalid("invalid Foma symbol"))?;
-            let id: u16 = index
-                .parse()
-                .map_err(|_| invalid("invalid Foma symbol number"))?;
-            let symbol = if symbol.is_empty() { "\n" } else { symbol };
-            if is_flag(symbol) {
-                return Err(invalid(
-                    "TRmorph dictionaries with flag diacritics are unsupported",
-                ));
-            }
-            if alphabet.len() <= usize::from(id) {
-                alphabet.resize(usize::from(id) + 1, None);
-            }
-            if alphabet[usize::from(id)]
-                .replace(symbol.to_owned())
-                .is_some()
-            {
-                return Err(invalid("duplicate Foma symbol number"));
-            }
-            if id > IDENTITY {
-                insert_symbol(&mut trie, id, symbol);
+        for (id, symbol) in alphabet.iter().enumerate().skip(usize::from(IDENTITY) + 1) {
+            if !symbol.is_empty() {
+                insert_symbol(&mut trie, id as u16, symbol);
             }
         }
-
-        let mut states = Vec::with_capacity(state_count + 1);
-        let mut arcs = Vec::with_capacity(arc_count);
-        let mut sentinel = false;
-        for line in lines.by_ref() {
-            let (values, count) = state_fields(line)?;
-            let (state, arc) = match &values[..count] {
-                [-1, -1, -1, -1, -1] => {
-                    sentinel = true;
-                    break;
-                }
-                &[state, upper, lower, target, accepts] => {
-                    (Some((state, accepts)), Some((upper, lower, target)))
-                }
-                &[state, -1, -1, accepts] => (Some((state, accepts)), None),
-                &[state, same, target, accepts] => {
-                    (Some((state, accepts)), Some((same, same, target)))
-                }
-                &[upper, lower, target] => (None, Some((upper, lower, target))),
-                &[same, target] => (None, Some((same, same, target))),
-                _ => return Err(invalid("invalid Foma state record")),
-            };
-            if let Some((index, accepts)) = state {
-                if usize::try_from(index).ok() != Some(states.len())
-                    || states.len() >= state_count
-                    || !matches!(accepts, 0 | 1)
-                {
-                    return Err(invalid("invalid Foma state number or acceptance bit"));
-                }
-                states.push(State {
-                    first_arc: arcs.len() as u32,
-                    accepts: accepts == 1,
-                    index: None,
-                });
-            }
-            if let Some((upper, lower, target)) = arc {
-                let get_label = |label| {
-                    u16::try_from(label)
-                        .ok()
-                        .filter(|&id| {
-                            id <= IDENTITY
-                                || alphabet.get(usize::from(id)).is_some_and(Option::is_some)
-                        })
-                        .ok_or_else(|| invalid("invalid Foma arc symbol"))
-                };
-                if states.is_empty() || arcs.len() >= arc_count {
-                    return Err(invalid("unexpected Foma arc"));
-                }
-                let target = u32::try_from(target)
-                    .ok()
-                    .filter(|&id| (id as usize) < state_count)
-                    .ok_or_else(|| invalid("invalid Foma arc target"))?;
-                arcs.push(Arc {
-                    upper: get_label(upper)?,
-                    lower: get_label(lower)?,
-                    target,
-                });
-            }
-        }
-        if !sentinel || arcs.len() != arc_count || states.len() != state_count {
-            return Err(invalid("incomplete Foma state table"));
-        }
-        let mut end = lines.next();
-        if end == Some("##cmatrix##") {
-            end = lines.find(|line| line.starts_with('#'));
-        }
-        if end != Some("##end##") {
-            return Err(invalid("missing Foma end marker"));
-        }
-        states.push(State {
-            first_arc: arcs.len() as u32,
-            accepts: false,
-            index: None,
-        });
-
+        let state_count = states.len() - 1;
         let mut indices = Vec::new();
         for state in 0..state_count {
             let start = states[state].first_arc;
@@ -286,16 +152,13 @@ impl Morphology {
             }
         }
 
-        Ok(Self {
-            alphabet: alphabet
-                .into_iter()
-                .map(Option::unwrap_or_default)
-                .collect(),
+        Self {
+            alphabet,
             trie,
             states,
             arcs,
             indices,
-        })
+        }
     }
 
     /// Find possible morphological analyses of a surface form, in dictionary order.
@@ -508,46 +371,6 @@ impl Morphology {
             .take(RESULT_LIMIT)
             .collect()
     }
-}
-
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn next_count<'a>(fields: &mut impl Iterator<Item = &'a str>) -> io::Result<usize> {
-    fields
-        .next()
-        .and_then(|field| field.parse::<u32>().ok())
-        .map(|value| value as usize)
-        .ok_or_else(|| invalid("invalid Foma count"))
-}
-
-fn state_fields(line: &str) -> io::Result<([i32; 5], usize)> {
-    let mut fields = [0; 5];
-    let mut count = 0;
-    for field in line.split_ascii_whitespace() {
-        let slot = fields
-            .get_mut(count)
-            .ok_or_else(|| invalid("too many Foma state fields"))?;
-        *slot = field
-            .parse()
-            .map_err(|_| invalid("invalid Foma state field"))?;
-        count += 1;
-    }
-    Ok((fields, count))
-}
-
-fn is_flag(symbol: &str) -> bool {
-    matches!(
-        symbol.as_bytes(),
-        [
-            b'@',
-            b'P' | b'N' | b'R' | b'D' | b'U' | b'C',
-            b'.',
-            ..,
-            b'@'
-        ]
-    )
 }
 
 fn insert_symbol(trie: &mut Vec<TrieNode>, id: u16, text: &str) {
