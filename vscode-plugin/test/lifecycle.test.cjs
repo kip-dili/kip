@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { PassThrough } = require('node:stream');
 
 const { Trace } = require('vscode-jsonrpc');
 const State = { Stopped: 1, Starting: 3, Running: 2 };
@@ -49,10 +51,11 @@ function fakeExtension() {
   const workspaceSettings = new Map();
   const clientEvents = [];
   const clients = [];
+  const children = [];
   const watchers = [];
   const diagnostics = [];
   const messages = { error: [], info: [], warning: [], output: [] };
-  const controls = { holdStarts: false, holdStops: false };
+  const controls = { holdStarts: false, holdStops: false, holdChildExits: false, workingDirectory: undefined };
   const disposable = () => ({ dispose() {} });
   const output = {
     disposed: false,
@@ -61,14 +64,40 @@ function fakeExtension() {
       if (this.disposed) this.lateMessages++;
       messages.output.push(line);
     },
+    append() {},
     show() {},
     dispose() { this.disposed = true; },
   };
 
+  function spawn(command, args) {
+    assert.ok(children.every((child) => child.closed), 'old child exited before spawning a replacement');
+    const child = new EventEmitter();
+    Object.assign(child, {
+      command, args: args.slice(0, -1),
+      pid: children.length + 1, killed: false, exitCode: null, signalCode: null, closed: false,
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      complete() {
+        if (this.closed) return;
+        this.closed = true;
+        this.exitCode = this.killed ? null : 0;
+        this.signalCode = this.killed ? 'SIGKILL' : null;
+        this.emit('close');
+      },
+      kill(signal) {
+        assert.equal(signal, 'SIGKILL');
+        this.killed = true;
+        if (!controls.holdChildExits) queueMicrotask(() => this.complete());
+        return true;
+      },
+    });
+    children.push(child);
+    return child;
+  }
+
   class LanguageClient {
     constructor(id, _name, server, options) {
       this.id = id;
-      this.server = server;
+      this.serverOptions = server;
       this.options = options;
       this.outputChannel = options.outputChannel;
       this.status = 'initial';
@@ -77,16 +106,25 @@ function fakeExtension() {
     }
 
     start() {
-      if (this.status === 'starting' || this.status === 'running') return this.starting;
+      if (this.status === 'starting' || this.status === 'running') return this.startupPromise;
       if (this.status === 'stopping' || this.status === 'failed') {
         return Promise.reject(new Error(`Started client in state ${this.status}`));
       }
       this.status = 'starting';
       this.diagnostics = { disposed: false, dispose() { this.disposed = true; } };
       diagnostics.push(this.diagnostics);
-      const operation = deferred();
-      clientEvents.push({ action: 'start', client: this, operation });
-      this.starting = operation.promise.then(
+      this.startupPromise = this.serverOptions().then(({ reader }) => {
+        const child = children.find(({ stdout }) => stdout === reader);
+        this.child = child;
+        this.server = { command: child.command, args: child.args };
+        const operation = deferred();
+        clientEvents.push({ action: 'start', client: this, operation });
+        const exited = () => operation.reject(new Error('child exited during startup'));
+        if (child.closed) exited();
+        else if (!controls.holdStarts) operation.resolve();
+        child.once('close', exited);
+        return operation.promise.finally(() => child.off('close', exited));
+      }).then(
         () => {
           this.status = 'running';
           this.refreshTrace();
@@ -94,8 +132,7 @@ function fakeExtension() {
         },
         (error) => { this.status = 'failed'; throw error; },
       );
-      if (!controls.holdStarts) operation.resolve();
-      return this.starting;
+      return this.startupPromise;
     }
 
     stop() {
@@ -110,7 +147,8 @@ function fakeExtension() {
       this.diagnostics.dispose();
       const operation = deferred();
       clientEvents.push({ action: 'stop', client: this, operation });
-      this.stopping = operation.promise.then(() => { this.status = 'stopped'; });
+      this.stopping = operation.promise.then(() => this.child.complete())
+        .finally(() => { this.status = 'stopped'; });
       if (!controls.holdStops) operation.resolve();
       return this.stopping;
     }
@@ -125,6 +163,9 @@ function fakeExtension() {
     }
 
     isRunning() { return this.status === 'running'; }
+
+    createDefaultErrorHandler() { return { error: () => ({}), closed: () => ({}) }; }
+    error() {}
 
     refreshTrace() {
       this.trace = Trace.fromString(settings.get(`${this.id}.trace.server`) ?? 'off');
@@ -146,6 +187,9 @@ function fakeExtension() {
             workspaceValue: workspaceSettings.get(`${section}.${key}`),
           }),
         };
+      },
+      get workspaceFolders() {
+        return controls.workingDirectory ? [{ uri: { scheme: 'file', fsPath: '/test' } }] : [];
       },
       createFileSystemWatcher() {
         const watcher = {
@@ -187,7 +231,9 @@ function fakeExtension() {
   const exports = {};
   const mocks = new Map([
     ['vscode', vscode],
-    ['vscode-languageclient/node', { LanguageClient, State, TransportKind: { stdio: 0 }, Trace }],
+    ['fs', { ...fs, promises: { lstat: () => controls.workingDirectory.promise } }],
+    ['node:child_process', { spawn }],
+    ['vscode-languageclient/node', { CloseAction: { DoNotRestart: 1 }, LanguageClient, State, Trace }],
   ]);
   vm.runInNewContext(extension, {
     require: (name) => mocks.get(name) ?? require(name),
@@ -217,7 +263,7 @@ function fakeExtension() {
     },
     get activeSelector() { return clients.findLast((client) => client.isRunning())?.options.documentSelector; },
     get activeTrace() { return clients.findLast((client) => client.isRunning())?.trace; },
-    messages, watchers, controls, clientEvents, diagnostics, output,
+    messages, watchers, controls, clientEvents, children, diagnostics, output,
   };
 }
 
@@ -309,6 +355,7 @@ test('a trace-only configuration change updates tracing without replacing the cl
 test('deactivation during startup leaves no late server process', async () => {
   const fixture = fakeExtension();
   fixture.controls.holdStarts = true;
+  fixture.controls.holdChildExits = true;
   const activation = observe(fixture.activate());
   await turn();
   const deactivation = observe(fixture.deactivate());
@@ -331,6 +378,65 @@ test('deactivation during startup leaves no late server process', async () => {
     deactivation: 'fulfilled', invalidStops: 0, active: 0,
     outputDisposedDuringStartup: false, watcherDisposedDuringStartup: false, lateMessages: 0,
   });
+});
+
+test('a never-initializing child exits before startup with corrected settings', async () => {
+  const fixture = fakeExtension();
+  fixture.controls.holdStarts = true;
+  fixture.controls.holdChildExits = true;
+  fixture.activate();
+  await turn();
+
+  const [unresponsive] = fixture.children;
+  fixture.controls.holdStarts = false;
+  fixture.change('kip.languageServerPath', '/test/replacement');
+  await turn();
+  assert.equal(unresponsive.killed, true);
+  assert.equal(fixture.children.length, 1);
+
+  unresponsive.complete();
+  await turn();
+  assert.equal(fixture.children.length, 2);
+  assert.equal(fixture.children[1].command, '/test/replacement');
+  assert.ok(!fixture.messages.output.some((line) => line.includes('Failed to start')));
+  await fixture.deactivate();
+  assert.ok(fixture.children.every((child) => child.closed));
+});
+
+test('configuration cancels startup before a delayed working directory check completes', async () => {
+  const fixture = fakeExtension();
+  const directory = deferred();
+  fixture.controls.workingDirectory = directory;
+  fixture.activate();
+  await turn();
+  assert.equal(fixture.children.length, 0);
+
+  fixture.controls.workingDirectory = undefined;
+  fixture.change('kip.languageServerPath', '/test/replacement');
+  await turn();
+  assert.deepEqual(fixture.children.map(({ command }) => command), ['/test/replacement']);
+  directory.resolve({ isDirectory: () => true });
+  await turn();
+  assert.equal(fixture.children.length, 1);
+  await fixture.deactivate();
+});
+
+test('a restart reaps the old child when graceful shutdown fails', async () => {
+  const fixture = fakeExtension();
+  fixture.activate();
+  await turn();
+  fixture.controls.holdStops = true;
+  const restart = fixture.restart();
+  await turn();
+  fixture.controls.holdStops = false;
+  fixture.clientEvents.find(({ action }) => action === 'stop').operation.reject(new Error('shutdown timed out'));
+  await restart;
+
+  assert.equal(fixture.children.length, 2);
+  assert.equal(fixture.children[0].signalCode, 'SIGKILL');
+  assert.equal(fixture.activeServers.length, 1);
+  assert.equal(fixture.successCount, 1);
+  await fixture.deactivate();
 });
 
 test('workspace path and arguments cannot replace global process settings', async () => {

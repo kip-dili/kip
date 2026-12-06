@@ -1,12 +1,16 @@
 import * as vscode from "vscode";
+import { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { PassThrough } from "node:stream";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+  CloseAction,
   LanguageClient,
   LanguageClientOptions,
   State,
-  TransportKind,
+  StreamInfo,
 } from "vscode-languageclient/node";
 
 let typeDecoration: vscode.TextEditorDecorationType | undefined;
@@ -416,10 +420,133 @@ function serverSettings() {
   return { command: resolveServerPath(), args: resolveServerArgs() };
 }
 
-async function disposeClient(client: LanguageClient): Promise<void> {
-  // The library may be starting a replacement after a connection closes.
+type ServerSettings = ReturnType<typeof serverSettings>;
+
+function sameServerSettings(left: ServerSettings, right: ServerSettings): boolean {
+  return left.command === right.command && left.args.length === right.args.length
+    && left.args.every((arg, index) => arg === right.args[index]);
+}
+
+class ServerProcess {
+  private child: ChildProcess | undefined;
+  private closed = Promise.resolve();
+  private cancelWorkingDirectory: (() => void) | undefined;
+  stopping = false;
+
+  constructor(private settings: ServerSettings, private output: vscode.OutputChannel) {}
+
+  async start(): Promise<StreamInfo> {
+    // The library can restart after a lost transport while the old child still lives.
+    this.killChild();
+    await this.closed;
+    if (this.stopping) {
+      throw new Error("Kip language server startup cancelled");
+    }
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    let cwd: string | undefined;
+    if (folder?.scheme === "file") {
+      const directory = fs.promises.lstat(folder.fsPath)
+        .then((entry) => entry.isDirectory() ? folder.fsPath : undefined, () => undefined);
+      const cancelled = new Promise<undefined>((resolve) => {
+        this.cancelWorkingDirectory = () => resolve(undefined);
+      });
+      cwd = await Promise.race([directory, cancelled]);
+      this.cancelWorkingDirectory = undefined;
+    }
+    if (this.stopping) {
+      throw new Error("Kip language server startup cancelled");
+    }
+    const child = spawn(this.settings.command, [...this.settings.args, "--stdio"], { cwd });
+    this.child = child;
+    // Keep a closing child pipe's EPIPE from escaping the SDK's asynchronous
+    // initialize write. The stdout close still rejects pending requests.
+    const writer = new PassThrough();
+    child.stdin.on("error", () => {
+      writer.unpipe(child.stdin);
+      writer.resume();
+    });
+    writer.pipe(child.stdin);
+    child.stderr.on("data", (data: Buffer) => this.output.append(data.toString("utf8")));
+    this.closed = new Promise<void>((resolve) => {
+      const exited = () => {
+        child.off("exit", exited);
+        child.off("close", exited);
+        this.child = undefined;
+        // Release our streams even if another process inherited a pipe.
+        writer.unpipe(child.stdin);
+        writer.resume();
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        resolve();
+      };
+      child.once("exit", exited);
+      child.once("close", exited);
+    });
+    if (child.pid === undefined) {
+      await once(child, "spawn");
+    }
+    return { reader: child.stdout, writer };
+  }
+
+  cancel(): void {
+    this.stopping = true;
+    this.cancelWorkingDirectory?.();
+    this.killChild();
+  }
+
+  async finish(): Promise<void> {
+    this.cancel();
+    await this.closed;
+  }
+
+  private killChild(): void {
+    const child = this.child;
+    if (child && child.exitCode === null && child.signalCode === null && !child.killed) {
+      child.kill("SIGKILL");
+    }
+  }
+}
+
+class KipLanguageClient extends LanguageClient {
+  starting: Promise<void> | undefined;
+
+  constructor(readonly process: ServerProcess, options: LanguageClientOptions) {
+    super("kip", "Kip Language Server", () => process.start(), options);
+  }
+
+  override start(): Promise<void> {
+    if (this.starting) {
+      return this.starting;
+    }
+    const startup = super.start();
+    this.starting = startup;
+    const settled = () => { this.starting = undefined; };
+    void startup.then(settled, () => {
+      settled();
+      this.process.cancel();
+    });
+    return startup;
+  }
+
+  override stop(timeout?: number): Promise<void> {
+    // Failed initialization calls stop() before the SDK leaves Starting.
+    // The owner closes the process, which rejects the pending initialize request.
+    return this.state === State.Starting ? Promise.resolve() : super.stop(timeout);
+  }
+
+  override error(message: string, data?: unknown, showNotification?: boolean | "force"): void {
+    super.error(message, data, this.process.stopping ? false : showNotification);
+  }
+}
+
+type Server = ServerSettings & { client: KipLanguageClient; cancelled: boolean };
+
+async function disposeClient(client: KipLanguageClient): Promise<void> {
+  client.process.stopping = true;
   if (client.state === State.Starting) {
-    await client.start().catch(() => undefined);
+    client.process.cancel();
+    await client.starting?.catch(() => undefined);
   }
   const wasRunning = client.isRunning();
   try {
@@ -428,8 +555,10 @@ async function disposeClient(client: LanguageClient): Promise<void> {
     // A failed start can allocate diagnostics before disposal rejects.
     client.diagnostics?.dispose();
     if (wasRunning) {
-      throw error;
+      client.error("Kip language server did not shut down cleanly.", error, false);
     }
+  } finally {
+    await client.process.finish();
   }
 }
 
@@ -443,14 +572,23 @@ function createLanguageServer(outputChannel: vscode.OutputChannel, watcher: vsco
     outputChannel,
     synchronize: { fileEvents: watcher },
   };
-  let server: (ReturnType<typeof serverSettings> & { client: LanguageClient }) | undefined;
+  let server: Server | undefined;
+  let starting: Server | undefined;
   let queue = Promise.resolve();
   let closing = false;
 
   async function stopCurrent() {
     if (server) {
-      await disposeClient(server.client);
+      const { client } = server;
       server = undefined;
+      await disposeClient(client);
+    }
+  }
+
+  function cancelStartup() {
+    if (starting) {
+      starting.cancelled = true;
+      starting.client.process.cancel();
     }
   }
 
@@ -466,15 +604,16 @@ function createLanguageServer(outputChannel: vscode.OutputChannel, watcher: vsco
 
   return {
     restart(manual = false) {
+      if (starting && (manual || !sameServerSettings(starting, serverSettings()))) {
+        cancelStartup();
+      }
       return enqueue(async () => {
         if (closing) {
           return;
         }
         let settings = serverSettings();
         if (server) {
-          if (!manual && server.client.isRunning() && server.command === settings.command
-            && server.args.length === settings.args.length
-            && server.args.every((arg, index) => arg === settings.args[index])) {
+          if (!manual && server.client.isRunning() && sameServerSettings(server, settings)) {
             return;
           }
           await stopCurrent();
@@ -483,34 +622,55 @@ function createLanguageServer(outputChannel: vscode.OutputChannel, watcher: vsco
           }
           settings = serverSettings();
         }
-        // The client ID selects the kip.trace.server setting.
-        const client = new LanguageClient("kip", "Kip Language Server", {
-          ...settings,
-          transport: TransportKind.stdio,
-        }, clientOptions);
+        const process = new ServerProcess(settings, outputChannel);
+        const client: KipLanguageClient = new KipLanguageClient(process, {
+          ...clientOptions,
+          initializationFailedHandler: () => false,
+          errorHandler: {
+            error: (...args) => defaultHandler.error(...args),
+            async closed() {
+              if (client.starting) {
+                // SDK 9 clears its startup promise on close. Let the failed
+                // initialize settle it first so start() cannot return early.
+                await client.starting.catch(() => undefined);
+                return { action: CloseAction.DoNotRestart, handled: true };
+              }
+              return process.stopping ? { action: CloseAction.DoNotRestart, handled: true }
+                : defaultHandler.closed();
+            },
+          },
+        });
+        const defaultHandler = client.createDefaultErrorHandler();
+        const attempt = { ...settings, client, cancelled: false };
+        starting = attempt;
         outputChannel.appendLine(`Starting kip-lsp: ${settings.command}`);
         try {
           await client.start();
         } catch (error) {
           await disposeClient(client);
-          outputChannel.appendLine(`Failed to start kip-lsp: ${String(error)}`);
-          outputChannel.appendLine("Set kip.languageServerPath in user settings if kip-lsp is not on PATH.");
-          if (!closing) {
+          if (!attempt.cancelled && !closing) {
+            outputChannel.appendLine(`Failed to start kip-lsp: ${String(error)}`);
+            outputChannel.appendLine("Set kip.languageServerPath in user settings if kip-lsp is not on PATH.");
             outputChannel.show(true);
           }
           return;
+        } finally {
+          starting = undefined;
         }
-        server = { ...settings, client };
-        if (!closing) {
-          outputChannel.appendLine("kip-lsp started.");
-          if (manual) {
-            void vscode.window.showInformationMessage("Kip: language server restarted.");
-          }
+        if (process.stopping || closing) {
+          await disposeClient(client);
+          return;
+        }
+        server = attempt;
+        outputChannel.appendLine("kip-lsp started.");
+        if (manual) {
+          void vscode.window.showInformationMessage("Kip: language server restarted.");
         }
       });
     },
     stop() {
       closing = true;
+      cancelStartup();
       return enqueue(stopCurrent);
     },
   };
