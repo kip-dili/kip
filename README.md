@@ -6,6 +6,8 @@ This is a research/educational project exploring the intersection of linguistics
 
 There is also [a tutorial in Turkish](https://github.com/joom/kip/wiki/K%C4%B1lavuz) and [a tutorial in English](https://github.com/joom/kip/wiki/Tutorial) that explains how to write Kip programs.
 
+Try the [Turkish walkthrough](examples/haller.md) to run and compile a small program that dispatches on grammatical case.
+
 > [!NOTE]
 > Kip is experimental. Expect changes in syntax and behavior over time.
 
@@ -23,6 +25,7 @@ selamla.
 
 - [Language Features](#language-features)
 - [Installation](#installation)
+- [Native Compiler](#native-compiler)
 - [Editor Plugins](#editor-plugins)
 - [WASM Playground](#wasm-playground)
 - [Bytecode Cache](#bytecode-cache)
@@ -154,36 +157,17 @@ selamlamak,
 
 ## Installation
 
-### Prerequisites
-
-1. **[Foma](https://fomafst.github.io/)** - finite-state morphology toolkit
-   - macOS: `brew install foma`
-   - Debian/Ubuntu: `apt install foma libfoma-dev`
-   - Fedora: `dnf install foma foma-devel`
-
-2. **Stack 3.11.1 or newer** - Haskell build tool with GHC 9.14 support
-   - See [haskellstack.org](https://docs.haskellstack.org/)
-
-> [!TIP]
-> If you only want to explore the language, you can start with `stack exec kip` after a successful build.
-
 ### Building
 
-Clone this repository, then:
+Install Rust 1.92 or newer with Cargo, then run these commands from the repository.
 
 ```bash
-# Quick install (macOS/Linux)
-chmod +x install.sh
+cargo build --locked --release
 ./install.sh
-
-# Or manual build
-stack build
-
-# Install to PATH
-stack install
 ```
 
-The TRmorph transducer is bundled at `vendor/trmorph.fst`.
+Run `target/release/kip` from the checkout or `kip` after installing. The
+executables embed TRmorph and the Kip standard library.
 
 ### Running
 
@@ -221,44 +205,93 @@ kip --no-prelude --exec path/to/file.kip
 For the non-interactive playground runner binary:
 
 ```bash
-stack exec kip-playground -- --exec path/to/file.kip
-stack exec kip-playground -- --codegen js path/to/file.kip
+cargo run --release --bin kip-playground -- --exec path/to/file.kip
+cargo run --release --bin kip-playground -- --codegen js path/to/file.kip
 ```
 
-If `kip` reports that it cannot find `vendor/trmorph.fst` or `lib/temel.kip`, the
-binary is usually being run outside the installation layout Cabal expects. Kip
-now searches in this order:
+The `js-modules` target writes `runtime.mjs`, numbered modules for the
+compiled source, and `entry.mjs` to initialize and run them in order.
 
-1. `KIP_DATADIR/<file>`
-2. Cabal's installed data-files directory
-3. paths relative to the executable
-4. the current working directory
+### Formatting
 
-For custom packaging or manually relocated binaries, set:
+`kip fmt` formats Kip source in place. Run it with no files to format stdin
+to stdout, or use `--check` to report files that need formatting.
 
 ```bash
-export KIP_DATADIR=/absolute/path/to/kip
+kip fmt program.kip
+kip fmt --check program.kip
 ```
 
-That directory should contain both `vendor/trmorph.fst` and `lib/temel.kip`.
+The command and language server use the same fixed style. The formatter puts
+complete statements on separate lines and gives simple matches consistent
+clause breaks. It wraps long expressions at token boundaries, using delimiter
+and clause structure for indentation. It preserves comments, literal spellings,
+and the layout that can affect how nested matches are parsed.
 
-`js-modules` output layout:
-- `__kip_runtime.mjs` - runtime and primitive exports
-- one `.mjs` per input/dependency `.kip` module
-- `entry.mjs` - entrypoint that imports requested input modules
+### Checking a Program
+
+`kip check` parses and type-checks a file and its imports without evaluating
+the program. Use `--json` to read the result from a script or an editor.
+
+```bash
+kip check --json examples/haller.kip
+```
+
+The version 1 report has `ok`, `diagnostics`, and `calls` fields. Resolved
+calls identify the selected declaration and how supplied arguments map to
+its parameters. Diagnostics include a stable code and any overload
+rejections observed while checking. Source ranges use zero-based lines,
+UTF-16 columns, and byte offsets. The command exits with status 1 when
+source checking fails.
+
+### Native Compiler
+
+`kip compile` compiles Kip source to an x86-64 Linux executable. It loads the
+standard prelude and resolves imports at compile time. The executable uses
+the normal Linux system libraries and runs directly.
+
+```bash
+cargo build --locked --release --bin kip
+target/release/kip compile -o hello path/to/hello.kip
+./hello
+```
+
+By default `kip compile` writes the executable next to the input and uses the
+source stem as its name. Programs keep the source directory as their base
+for source-relative file operations. Add import directories with `-I DIR`,
+skip the automatic prelude with `--no-prelude`, or select diagnostic
+language with `--lang tr|en`.
+
+`--emit=rust` writes the same Rust source that `kip compile` uses to build
+executables. Omit `-o` to write it to stdout. Imports and type checking run
+before emission. The generated source uses the Rust standard library and
+contains program-specific types, functions, and overload branches.
+
+`kip compile` specializes pure scalar functions when it can verify the overload,
+argument order, and result type. Applications whose winner depends on the
+values supplied at run time use generated dispatch.
+
+```bash
+target/release/kip compile --emit=rust -o dpll.rs tests/succeed/dpll.kip
+rustc --edition=2024 -O dpll.rs -o dpll
+./dpll
+```
+
+`KIPC_RUSTC` selects the Rust compiler for executable builds. By default
+`kip compile` uses the toolchain that built Kip, or `rustc` on `PATH`.
 
 ### Language Server (kip-lsp)
 
 `kip-lsp` speaks LSP over stdio. You can run it directly for editor integration:
 
 ```bash
-stack exec kip-lsp
+cargo run --release --bin kip-lsp
 ```
 
 #### PATH guidance
 
 Make sure `kip-lsp` is on your `PATH`, or configure your editor to call the
-absolute path from `stack exec -- which kip-lsp`.
+absolute path to `target/release/kip-lsp`.
 
 ## Editor Plugins
 
@@ -270,30 +303,32 @@ Both use `kip-lsp`.
 
 ### Visual Studio Code Plugin
 
-Prerequisites:
-- `kip-lsp` installed and available on `PATH`, or an absolute executable path
-- Node.js and npm (for building the extension)
+With `node` and `npm` on your `PATH`, build and export a VSIX from the
+repository root. CI uses Node.js 22.
 
-Install and run from source:
+```bash
+./build-vscode-extension.sh
+```
+
+The script writes `target/vscode-extension/kipdili.vsix`. Add `--install` to
+install the extension and its matching `kip-lsp` language server. This option
+requires Cargo and the VS Code `code` command on your `PATH`.
+
+```bash
+./build-vscode-extension.sh --install
+```
+
+To run the extension in the VS Code Extension Development Host, install
+`kip-lsp` first and run these commands from the repository root.
 
 ```bash
 cd vscode-plugin
-npm install
+npm ci --ignore-scripts
 npm run compile
 code --extensionDevelopmentPath=.
 ```
 
 In the Visual Studio Code Extension Development Host, open a `.kip` file.
-
-Package and install as a normal extension:
-
-```bash
-cd vscode-plugin
-npm install
-npm run compile
-npx vsce package
-code --install-extension kip-0.1.0.vsix
-```
 
 Useful Visual Studio Code settings:
 
@@ -356,7 +391,10 @@ See `playground/README.md` for prerequisites, toolchain setup, and build steps.
 
 ## Bytecode Cache
 
-Kip stores a cached, type-checked version of each `.kip` file in a sibling `.iz` file. When you run a file again, Kip will reuse the `.iz` cache if both the source and its loaded dependencies are unchanged.
+`kip --build` type-checks a `.kip` module and caches its parsed statements in a
+sibling `.iz` file. Kip reuses the cache when the source, dependency contents,
+and resolved import paths all match. Explicit source files with other
+extensions are type-checked without a sidecar.
 
 If you want to force a fresh parse and type-check, delete the `.iz` file next to the source.
 
@@ -366,63 +404,30 @@ If you want to force a fresh parse and type-check, delete the `.iz` file next to
 ## Project Structure
 
 ```
-app/
-├── Main.hs            - CLI entry point (kip executable)
-├── Lsp.hs             - LSP server entry point (kip-lsp executable)
-├── Playground.hs      - Non-interactive runner (kip-playground)
-└── PlaygroundReactor.hs - WASI reactor entrypoint (kip-playground-reactor)
-
 src/
-├── Kip/
-│   ├── AST.hs         - Abstract syntax tree
-│   ├── Cache.hs       - .iz cache handling
-│   ├── Codegen/
-│   │   └── JS.hs       - JavaScript codegen
-│   ├── Eval.hs        - Interpreter
-│   ├── Parser.hs      - Parser
-│   ├── Render.hs      - Pretty-printing with morphological inflection
-│   ├── Runner.hs      - CLI runner utilities
-│   └── TypeCheck.hs   - Type checker validating grammatical case usage
-└── Language/
-    └── Foma.hs        - Haskell bindings to Foma via FFI
+├── main.rs             - CLI entry point
+├── bin/                - Language server and playground entry points
+├── parser/             - Expression and type parsing
+├── typecheck/          - Type inference and pattern coverage
+├── runtime/            - Evaluation, primitives, and reduction traces
+├── codegen/            - JavaScript target runtime
+├── language_server/    - Editor features and indexing
+└── morphology.rs       - TRmorph lookup
 
-lib/
-├── giriş.kip             - Prelude module loaded by default
-├── temel.kip             - Core types
-├── temel/doğruluk.kip    - Boolean functions
-├── temel/dizge.kip       - String functions
-├── temel/etki.kip        - I/O primitives
-├── temel/liste.kip       - List functions
-├── temel/ondalık-sayı.kip - Floating-point functions
-├── temel/tam-sayı.kip    - Integer functions
-└── *.iz                  - Generated bytecode caches (if built)
-
-tests/
-├── Main.hs             - Test suite runner
-├── LspTest.hs          - LSP test utilities
-├── succeed/            - Passing golden tests (.kip + .out + optional .in)
-├── fail/               - Failing golden tests (.kip + .err)
-├── repl/               - REPL interaction tests (.repl + .out)
-└── lsp/                - LSP test fixtures (.kip + .json)
-
-playground/
-└── README.md           - WASM playground build notes
-
-vscode-plugin/
-└── README.md           - VS Code extension for Kip
-
-c/
-├── morphology.c        - Foma glue (C)
-└── morphology.h        - Foma glue headers
-
-vendor/
-└── trmorph.fst         - TRmorph transducer
+lib/                     - Kip standard library and prelude
+vendor/trmorph.fst       - Bundled TRmorph transducer
+tests/                   - Rust integration harness, original fixtures, and expected outputs
+playground/              - Browser playground and WASI build scripts
+vscode-plugin/           - VS Code extension
 ```
 
 ## Testing
 
+Install Node.js for the JavaScript parity tests. Cargo builds the Kip
+executables and runs the fixture suite.
+
 ```bash
-stack test
+cargo test --locked
 ```
 
 Test categories:
@@ -431,13 +436,42 @@ Test categories:
 - `tests/repl/` - REPL interaction tests with expected outputs
 - `tests/lsp/` - LSP server functionality tests (hover, completion, diagnostics, etc.)
 
-The test suite automatically runs `kip-lsp` tests if `kip-lsp` is on `PATH` or `KIP_LSP_BIN` is set.
-JavaScript parity tests run only when `node` is available on `PATH` (or `NODE_BIN` is set).
+The suite uses the Cargo-built `kip` and `kip-lsp` binaries by default and
+looks for `node` on `PATH`. To list or filter the discovered cases, use
+`cargo test --test integration -- --list` or `cargo test --test integration -- lsp::`.
 
 Useful test env vars:
 - `KIP_BIN`: path to a specific `kip` executable
 - `KIP_LSP_BIN`: path to a specific `kip-lsp` executable
 - `NODE_BIN`: path to a specific `node` executable
+
+## Benchmarks
+
+From the repository root on x86-64 Linux, run the benchmark suite with
+Python 3.10+ and the Rust toolchain installed.
+
+```bash
+python3 benchmarks/benchmark.py
+```
+
+The runner builds `kip` from the current checkout. It checks
+the output of both execution modes on SAT and UNSAT instances, prime
+generation, tail recursion, list operations, and startup. The Markdown
+report at `target/kip-benchmark.md` records the revision and median
+interpreter, compiled Kip, and compilation times. Use `--runs` to set the
+number of repetitions and `--report` to choose an output path.
+
+### Reducing a Native Disagreement
+
+```bash
+python3 benchmarks/native/reduce.py program.kip -o reduced.kip
+```
+
+The reducer builds Kip from the checkout, compares interpreter and native
+behavior in fresh copies, and removes lines while preserving both outcomes.
+It compares exit status, stdout, stderr, and file changes, then replays the
+result before writing it. Use `--root` to include a wider import or data
+directory and `--compiler` to compare an archived compiler command.
 
 ## Morphological Analysis
 

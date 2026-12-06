@@ -11,7 +11,7 @@ Visual Studio Code support for the Kip programming language, powered by `kip-lsp
 - Basic completions (identifier/type/function suggestions)
 
 ## Requirements
-- Install `kip-lsp`. The extension auto-detects common install paths (`~/.local/bin`, `~/.cabal/bin`, `~/.stack/bin`), or you can set `kip.languageServerPath` explicitly.
+- Install `kip-lsp`. The extension looks in `~/.cargo/bin` and `~/.local/bin`. You can also set `kip.languageServerPath` explicitly.
 
 ## Setup
 If Visual Studio Code cannot find `kip-lsp`, set this in your user settings:
@@ -40,9 +40,11 @@ If Visual Studio Code cannot find `kip-lsp`, set this in your user settings:
 ## Development
 ```bash
 cd vscode-plugin
-npm install
-npm run compile
+npm ci --ignore-scripts
+npm test
 code --extensionDevelopmentPath=.
 ```
 
-Use "Run Extension" in Visual Studio Code or `npm run package` to build a `.vsix`.
+From the repository root, run `./build-vscode-extension.sh` to export
+`target/vscode-extension/kipdili.vsix`. Run `./build-vscode-extension.sh --install`
+to also install `kip-lsp` with Cargo and the extension with the VS Code `code` command.

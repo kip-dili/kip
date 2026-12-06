@@ -323,14 +323,8 @@ let activeMode = null;
 let codegenLines = [];
 let isFullscreen = false;
 let activeAction = null;
-let workerInitialized = false;
 // Optimization: ensure warmup is requested only once per worker lifecycle.
 let runtimePreloadRequested = false;
-// Runtime mode reported by worker after wasm export inspection.
-// Values:
-// - "command": start/exit process model per run
-// - "reactor": reusable `kip_run` entrypoint on a persistent instance
-let workerRuntimeMode = null;
 
 function setRunState(isRunning) {
   runBtn.disabled = isRunning;
@@ -398,12 +392,17 @@ function updateCodegenProgress(percent, label = "") {
   }
 }
 
+function renderCodegenOutput() {
+  if (codegenOutputEl) {
+    codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
+  }
+}
+
 function terminateWorker() {
   if (activeWorker) {
     // Explicitly dropping the worker resets all worker-side caches and singleton state.
     activeWorker.terminate();
     activeWorker = null;
-    workerInitialized = false;
   }
   runtimePreloadRequested = false;
   inputSignalView = null;
@@ -421,16 +420,13 @@ function ensureWorker() {
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(String(event.message || event.error || event));
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
+        renderCodegenOutput();
       } else {
         appendTerminalLine(String(event.message || event.error || event));
       }
       setRunState(false);
       setActiveAction(null);
     });
-    workerInitialized = true;
   }
   return activeWorker;
 }
@@ -459,33 +455,16 @@ function requestRuntimePreload() {
 }
 
 function handleWorkerMessage(event) {
-  const { type, line, error, runtimeMode } = event.data || {};
+  const { type, line, error } = event.data || {};
   switch (type) {
-    case "preloaded":
-      // Recorded for diagnostics/future UX tuning; execution logic remains worker-driven.
-      workerRuntimeMode = runtimeMode ?? workerRuntimeMode;
-      break;
     case "preload-error":
       console.warn("Playground preload failed:", error ?? "unknown error");
       break;
     case "stdout":
-      setBusyCursor(false);
-      if (activeMode === "codegen") {
-        codegenLines.push(line ?? "");
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
-      } else {
-        appendTerminalLine(line ?? "");
-      }
-      break;
     case "stderr":
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(line ?? "");
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
       } else {
         appendTerminalLine(line ?? "");
       }
@@ -512,6 +491,7 @@ function handleWorkerMessage(event) {
       hideTerminalInput();
       setBusyCursor(false);
       if (activeMode === "codegen") {
+        renderCodegenOutput();
         updateCodegenProgress(100, currentLanguage === "tr" ? "tamamlandı" : "done");
       }
       setCodegenProgress(false);
@@ -522,9 +502,7 @@ function handleWorkerMessage(event) {
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(error ?? t("messages.unknownError"));
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
+        renderCodegenOutput();
       } else {
         appendTerminalLine(error ?? t("messages.unknownError"));
       }
@@ -572,7 +550,7 @@ async function runKip() {
   }
 
   const worker = ensureWorker();
-  const args = ["kip-playground", "--exec", "/main.kip", "--lang", currentLanguage];
+  const args = ["kip-playground", "--lang", currentLanguage, "--exec", "/main.kip"];
   worker.postMessage({
     type: "run",
     source: sourceEl.value,
@@ -609,7 +587,7 @@ function runCodegen() {
   setCodegenVisible(true);
 
   const worker = ensureWorker();
-  const args = ["kip-playground", "--codegen", "js", "/main.kip", "--lang", currentLanguage];
+  const args = ["kip-playground", "--lang", currentLanguage, "--codegen", "js", "/main.kip"];
   worker.postMessage({
     type: "run",
     source: sourceEl.value,
@@ -759,6 +737,10 @@ if (stopBtn) {
   stopBtn.addEventListener("click", () => {
     setBusyCursor(false);
     terminateWorker();
+    if (activeMode === "codegen") {
+      renderCodegenOutput();
+      setCodegenProgress(false);
+    }
     pendingInput = false;
     hideTerminalInput();
     activeMode = null;

@@ -1,0 +1,27 @@
+{
+  "hoverChecks": [
+    {
+      "at": { "line": 3, "character": 9 },
+      "contains": ["(bu tam-sayının)", "Tip denetiminde", "Argüman 1 (tamlayan) → `bu` (tamlayan)"]
+    },
+    {
+      "at": { "line": 4, "character": 9 },
+      "contains": ["(bu tam-sayıyla)", "Tip denetiminde", "Argüman 1 (araç) → `bu` (araç)"]
+    },
+    {
+      "at": { "line": 5, "character": 12 },
+      "contains": ["Argüman 2 (araç) → `bu` (araç)", "Argüman 1 (tamlayan) → `şu` (tamlayan)"]
+    },
+    {
+      "at": { "line": 7, "character": 11 },
+      "contains": ["kök `say`"]
+    }
+  ],
+  "definitionAt": {
+    "line": 4,
+    "character": 9,
+    "expectedLine": 1,
+    "expectedCharacter": 17
+  },
+  "cacheReuse": true
+}

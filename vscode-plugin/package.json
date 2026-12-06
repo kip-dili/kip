@@ -99,7 +99,7 @@
           "type": "string",
           "scope": "application",
           "default": "kip-lsp",
-          "description": "User-level path to the kip-lsp executable. Workspace settings are ignored. If left as default, the extension also checks ~/.local/bin, ~/.cabal/bin, and ~/.stack/bin."
+          "description": "User-level path to the kip-lsp executable. Workspace settings are ignored. If left as default, the extension also checks ~/.cargo/bin and ~/.local/bin."
         },
         "kip.languageServerArgs": {
           "type": "array",
@@ -136,6 +136,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "test": "npm run compile && node test/lifecycle.test.cjs",
     "watch": "tsc -w -p ./",
     "package": "npm run compile && vsce package",
     "lint": "eslint src --ext .ts"

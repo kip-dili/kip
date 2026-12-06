@@ -1,82 +1,11 @@
-import { WASI, File, Directory, PreopenDirectory, ConsoleStdout, Fd } from "https://esm.sh/@bjorn3/browser_wasi_shim@0.4.2";
+import { WASI, File, PreopenDirectory, ConsoleStdout, Fd } from "https://esm.sh/@bjorn3/browser_wasi_shim@0.4.2";
 
-// Library modules shipped into the in-memory WASI filesystem.
-// Keep this list aligned with `lib/` module layout in the repository.
-const libSources = [
-  "giriş",
-  "temel",
-  "temel/doğruluk",
-  "temel/dizge",
-  "temel/etki",
-  "temel/liste",
-  "temel/tam-sayı",
-  "temel/ondalık-sayı",
-];
-const libFiles = [
-  ...libSources.map((name) => `${name}.kip`),
-  ...libSources.map((name) => `${name}.iz`),
-];
-
-// Optimization: in-worker asset cache reused across all run requests.
-// Values are `File` objects (cache hit) or `null` (negative cache for missing .iz).
-const libFileCache = new Map();
 const encoder = new TextEncoder();
-
-async function loadText(path) {
-  const res = await fetch(path);
-  if (!res.ok) {
-    throw new Error(`Failed to load ${path}`);
-  }
-  return res.text();
-}
-
-async function loadBinary(path) {
-  const res = await fetch(path);
-  if (!res.ok) {
-    throw new Error(`Failed to load ${path}`);
-  }
-  return new Uint8Array(await res.arrayBuffer());
-}
-
-async function loadLibFile(file) {
-  if (libFileCache.has(file)) {
-    // Optimization: reuse both successful and negative cache entries.
-    return libFileCache.get(file);
-  }
-
-  let fileObj;
-  if (file.endsWith(".iz")) {
-    try {
-      const data = await loadBinary(`./assets/lib/${file}`);
-      // Keep cache artifacts writable so the runtime can refresh stale .iz files
-      // when compiler hash/source metadata changes.
-      fileObj = new File(data);
-    } catch (err) {
-      // Optimization: memoize missing .iz files to avoid repeated 404 fetches.
-      libFileCache.set(file, null);
-      return null;
-    }
-  } else {
-    const text = await loadText(`./assets/lib/${file}`);
-    // Source files should remain immutable in the mounted lib directory.
-    fileObj = new File(encoder.encode(text), { readonly: true });
-  }
-
-  libFileCache.set(file, fileObj);
-  return fileObj;
-}
+let wasmModule;
 
 class InteractiveStdin extends Fd {
-  constructor(signal = null, buffer = null) {
+  constructor(signal, buffer) {
     super();
-    this.signal = signal ? new Int32Array(signal) : null;
-    this.buffer = buffer ? new Uint8Array(buffer) : null;
-    this.pending = new Uint8Array();
-    this.offset = 0;
-  }
-
-  setBuffers(signal, buffer) {
-    // Optimization: same stdin fd object can be reused in reactor mode.
     this.signal = signal ? new Int32Array(signal) : null;
     this.buffer = buffer ? new Uint8Array(buffer) : null;
     this.pending = new Uint8Array();
@@ -133,322 +62,50 @@ class InteractiveStdin extends Fd {
   }
 }
 
-class EmptyStdin extends Fd {
-  fd_fdstat_get() {
-    const fdstat = {
-      write_bytes(view, offset) {
-        view.setUint8(offset, 2);
-        view.setUint16(offset + 2, 0, true);
-        view.setBigUint64(offset + 8, 0n, true);
-        view.setBigUint64(offset + 16, 0n, true);
-      },
-    };
-    return { ret: 0, fdstat };
-  }
-
-  fd_read() {
-    return { ret: 0, data: new Uint8Array() };
-  }
-}
-
-let wasmModulePromise = null;
-let runtimeModePromise = null;
-// Optimization: dedupe preload work and share results across runs.
-let runtimePreloadPromise = null;
-let reactorRuntimePromise = null;
-
-const runtimeModes = {
-  command: "command",
-  reactor: "reactor",
-};
-
-const progressPrefix = "KIP_PROGRESS:";
-
-function parseProgressLine(line) {
-  if (typeof line !== "string" || !line.startsWith(progressPrefix)) {
-    return null;
-  }
-  const rest = line.slice(progressPrefix.length);
-  const sep = rest.indexOf(":");
-  if (sep === -1) {
-    return null;
-  }
-  const rawPercent = Number(rest.slice(0, sep));
-  if (!Number.isFinite(rawPercent)) {
-    return null;
-  }
-  const percent = Math.max(0, Math.min(100, Math.round(rawPercent)));
-  const label = rest.slice(sep + 1).trim();
-  return { percent, label };
-}
-
-async function loadWasmModule() {
-  if (wasmModulePromise) {
-    // Optimization: compile once, instantiate cheaply many times.
-    return wasmModulePromise;
-  }
-  wasmModulePromise = (async () => {
-    try {
-      return await WebAssembly.compileStreaming(fetch("./kip-playground.wasm"));
-    } catch (err) {
-      const res = await fetch("./kip-playground.wasm");
-      return WebAssembly.compile(await res.arrayBuffer());
-    }
-  })();
-  return wasmModulePromise;
-}
-
-async function detectRuntimeMode() {
-  if (runtimeModePromise) {
-    return runtimeModePromise;
-  }
-  runtimeModePromise = (async () => {
-    const module = await loadWasmModule();
-    const exportNames = new Set(WebAssembly.Module.exports(module).map((entry) => entry.name));
-    // Runtime mode detection by exports:
-    // - command: `_start` style process execution per run
-    // - reactor: `kip_run` callable entrypoint reusable in one instance
-    if (exportNames.has("kip_run")) {
-      return runtimeModes.reactor;
-    }
-    return runtimeModes.command;
-  })();
-  return runtimeModePromise;
-}
-
-async function preloadRuntime() {
-  if (runtimePreloadPromise) {
-    // Optimization: dedupe concurrent preload requests.
-    return runtimePreloadPromise;
-  }
-  runtimePreloadPromise = (async () => {
-    // Optimization: warm heavy assets before first Run:
-    // - compile wasm module
-    // - fetch trmorph fst
-    await loadWasmModule();
-    if (!libFileCache.has("trmorph.fst")) {
-      const fst = await loadBinary("./assets/vendor/trmorph.fst");
-      libFileCache.set("trmorph.fst", new File(fst, { readonly: true }));
-    }
-    const mode = await detectRuntimeMode();
-    if (mode === runtimeModes.reactor) {
-      await getOrCreateReactorRuntime();
-    }
-  })();
-  return runtimePreloadPromise;
-}
-
-function extractModeAndLang(args) {
-  // Maps existing CLI-like args into small integer ABI for `kip_run`.
-  const list = Array.isArray(args) ? args : [];
-  const codegenIndex = list.findIndex((arg) => arg === "--codegen");
-  const mode = codegenIndex !== -1 && list[codegenIndex + 1] === "js" ? 1 : 0;
-  const langIndex = list.findIndex((arg) => arg === "--lang");
-  const langText = langIndex !== -1 ? list[langIndex + 1] : "tr";
-  const lang = langText === "en" ? 1 : 0;
-  return { mode, lang };
-}
-
-async function buildLibDirectoryContents() {
-  // Materialize immutable lib directory tree from cached files.
-  const root = new Map();
-
-  const ensureChildDir = (dirMap, name) => {
-    const existing = dirMap.get(name);
-    if (existing instanceof Map) {
-      return existing;
-    }
-    const next = new Map();
-    dirMap.set(name, next);
-    return next;
-  };
-
-  const insertPath = (relativePath, fileObj) => {
-    const parts = relativePath.split("/");
-    let dir = root;
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      dir = ensureChildDir(dir, parts[i]);
-    }
-    dir.set(parts[parts.length - 1], fileObj);
-  };
-
-  const materialize = (dirMap) => {
-    const out = new Map();
-    for (const [name, value] of dirMap.entries()) {
-      if (value instanceof Map) {
-        out.set(name, new Directory(materialize(value)));
-      } else {
-        out.set(name, value);
+function loadWasmModule() {
+  if (!wasmModule) {
+    wasmModule = (async () => {
+      const response = await fetch("./kip-playground.wasm");
+      if (!response.ok) throw new Error(`Could not load Kip (${response.status}).`);
+      if (response.headers.get("Content-Type") === "application/wasm") {
+        return WebAssembly.compileStreaming(response);
       }
-    }
-    return out;
-  };
-
-  for (const file of libFiles) {
-    const fileObj = await loadLibFile(file);
-    if (fileObj) {
-      insertPath(file, fileObj);
-    }
+      return WebAssembly.compile(await response.arrayBuffer());
+    })().catch((error) => {
+      wasmModule = undefined;
+      throw error;
+    });
   }
-  return materialize(root);
-}
-
-async function buildVendorDirectoryContents() {
-  // Materialize vendor directory (currently only trmorph.fst).
-  let fst;
-  if (libFileCache.has("trmorph.fst")) {
-    fst = libFileCache.get("trmorph.fst").data;
-  } else {
-    fst = await loadBinary("./assets/vendor/trmorph.fst");
-    libFileCache.set("trmorph.fst", new File(fst, { readonly: true }));
-  }
-  const vendorContents = new Map();
-  vendorContents.set("trmorph.fst", new File(fst, { readonly: true }));
-  return vendorContents;
-}
-
-function createStdoutSink() {
-  return ConsoleStdout.lineBuffered((line) => postMessage({ type: "stdout", line }));
-}
-
-function createStderrSink() {
-  return ConsoleStdout.lineBuffered((line) => {
-    const progress = parseProgressLine(line);
-    if (progress) {
-      postMessage({ type: "progress", ...progress });
-      return;
-    }
-    postMessage({ type: "stderr", line });
-  });
-}
-
-async function createPersistentReactorRuntime() {
-  const libContents = await buildLibDirectoryContents();
-  const vendorContents = await buildVendorDirectoryContents();
-  const rootContents = new Map();
-  rootContents.set("lib", new Directory(libContents));
-  rootContents.set("vendor", new Directory(vendorContents));
-  rootContents.set("main.kip", new File(new Uint8Array()));
-
-  const preopen = new PreopenDirectory("/", rootContents);
-  const stdinFile = new InteractiveStdin();
-  const stdout = createStdoutSink();
-  const stderr = createStderrSink();
-  const wasi = new WASI(["kip-playground-reactor"], ["KIP_DATADIR=/", "KIP_PLAYGROUND_PROGRESS=1"], [stdinFile, stdout, stderr, preopen]);
-
-  const module = await loadWasmModule();
-  const instance = await WebAssembly.instantiate(module, {
-    wasi_snapshot_preview1: wasi.wasiImport,
-  });
-
-  if (typeof wasi.initialize === "function") {
-    wasi.initialize(instance);
-  } else if (instance.exports && typeof instance.exports._initialize === "function") {
-    instance.exports._initialize();
-  }
-  // Reactor builds with `-no-hs-main` need explicit RTS initialization.
-  if (instance.exports && typeof instance.exports.hs_init === "function") {
-    try {
-      instance.exports.hs_init(0, 0);
-    } catch (err) {
-      instance.exports.hs_init();
-    }
-  }
-
-  return { instance, stdinFile, rootContents };
-}
-
-async function getOrCreateReactorRuntime() {
-  if (reactorRuntimePromise) {
-    return reactorRuntimePromise;
-  }
-  reactorRuntimePromise = createPersistentReactorRuntime();
-  return reactorRuntimePromise;
-}
-
-async function runWasmCommand({ args, source, signal, buffer }) {
-  // Command mode: process-style execution. Creates a fresh instance each run.
-  const rootContents = new Map();
-  const libContents = await buildLibDirectoryContents();
-  const vendorContents = await buildVendorDirectoryContents();
-
-  rootContents.set("lib", new Directory(libContents));
-  rootContents.set("vendor", new Directory(vendorContents));
-  rootContents.set("main.kip", new File(encoder.encode(source)));
-
-  const preopen = new PreopenDirectory("/", rootContents);
-  const stdout = createStdoutSink();
-  const stderr = createStderrSink();
-  const stdinFile = signal && buffer ? new InteractiveStdin(signal, buffer) : new EmptyStdin();
-  const wasi = new WASI(args, ["KIP_DATADIR=/", "KIP_PLAYGROUND_PROGRESS=1"], [stdinFile, stdout, stderr, preopen]);
-
-  const module = await loadWasmModule();
-  const instance = await WebAssembly.instantiate(module, {
-    wasi_snapshot_preview1: wasi.wasiImport,
-  });
-
-  try {
-    wasi.start(instance);
-  } catch (err) {
-    if (!(err && err.code !== undefined)) {
-      throw err;
-    }
-  }
-}
-
-async function runWasmReactor({ args, source, signal, buffer }) {
-  const reactorState = await getOrCreateReactorRuntime();
-
-  // Update per-run input and source on the persistent reactor filesystem.
-  reactorState.stdinFile.setBuffers(signal, buffer);
-  reactorState.rootContents.set("main.kip", new File(encoder.encode(source)));
-  // Avoid stale cache artifacts from previous runs.
-  reactorState.rootContents.delete("main.iz");
-
-  const exportRun = reactorState.instance.exports && reactorState.instance.exports.kip_run;
-  if (typeof exportRun !== "function") {
-    throw new Error("Reactor module does not export kip_run.");
-  }
-
-  const { mode, lang } = extractModeAndLang(args);
-  const status = exportRun(mode, lang);
-  const exitCode = Number(status);
-  if (!Number.isFinite(exitCode) || exitCode !== 0) {
-    throw new Error(`kip_run failed with exit code ${exitCode}.`);
-  }
+  return wasmModule;
 }
 
 async function runWasm({ args, source, signal, buffer }) {
-  const mode = await detectRuntimeMode();
-
-  // Optimization: ensure first heavy work is done during preload/first interaction.
-  await preloadRuntime();
-  if (mode === runtimeModes.reactor) {
-    await runWasmReactor({ args, source, signal, buffer });
-    return;
-  }
-  await runWasmCommand({ args, source, signal, buffer });
+  const files = new Map([["main.kip", new File(encoder.encode(source))]]);
+  const stdin = new InteractiveStdin(signal, buffer);
+  const stdout = ConsoleStdout.lineBuffered((line) => postMessage({ type: "stdout", line }));
+  const stderr = ConsoleStdout.lineBuffered((line) => postMessage({ type: "stderr", line }));
+  const wasi = new WASI(args, [], [stdin, stdout, stderr, new PreopenDirectory("/", files)]);
+  const instance = await WebAssembly.instantiate(await loadWasmModule(), {
+    wasi_snapshot_preview1: wasi.wasiImport,
+  });
+  wasi.start(instance);
 }
 
 self.addEventListener("message", async (event) => {
-  const { type, args, source, signal, buffer } = event.data || {};
-  if (type === "preload") {
+  const message = event.data || {};
+  if (message.type === "preload") {
     try {
-      await preloadRuntime();
-      const runtimeMode = await detectRuntimeMode();
-      postMessage({ type: "preloaded", runtimeMode });
-    } catch (err) {
-      postMessage({ type: "preload-error", error: String(err) });
+      await loadWasmModule();
+      postMessage({ type: "preloaded" });
+    } catch (error) {
+      postMessage({ type: "preload-error", error: String(error) });
     }
-    return;
-  }
-  if (type !== "run") {
-    return;
-  }
-  try {
-    await runWasm({ args, source, signal, buffer });
-    postMessage({ type: "exit" });
-  } catch (err) {
-    postMessage({ type: "error", error: String(err) });
+  } else if (message.type === "run") {
+    try {
+      await runWasm(message);
+      postMessage({ type: "exit" });
+    } catch (error) {
+      postMessage({ type: "error", error: String(error) });
+    }
   }
 });
