@@ -6,6 +6,8 @@ This is a research/educational project exploring the intersection of linguistics
 
 There is also [a tutorial in Turkish](https://github.com/joom/kip/wiki/K%C4%B1lavuz) and [a tutorial in English](https://github.com/joom/kip/wiki/Tutorial) that explains how to write Kip programs.
 
+Try the [Turkish walkthrough](examples/haller.md) to run and compile a small program that dispatches on grammatical case.
+
 > [!NOTE]
 > Kip is experimental. Expect changes in syntax and behavior over time.
 
