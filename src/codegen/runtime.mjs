@@ -375,7 +375,7 @@ export async function createRuntime(entry) {
                 if (a?.[character] !== undefined) return BigInt(a[character].codePointAt(0));
                 const input = trimNumber(a);
                 return optional(/^[+-]?[0-9][0-9_]*$/u.test(input)
-                    ? BigInt(input.replaceAll("_", ""))
+                    ? BigInt(input.includes("_") ? input.replaceAll("_", "") : input)
                     : undefined);
             }
             case "ondalık-sayı-hal": {
