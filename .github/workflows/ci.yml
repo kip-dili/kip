@@ -18,8 +18,8 @@ jobs:
 
       - name: Set up Rust
         run: |
-          rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy --target wasm32-wasip1
-          rustup override set 1.92.0
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-wasip1
+          rustup override set 1.100.1
 
       - name: Check Rust sources
         run: |

@@ -77,11 +77,11 @@ impl Integer {
     }
 
     pub(crate) fn div_floor(&self, rhs: &Self) -> Self {
-        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &rhs.0) {
-            if let Some(quotient) = left.checked_div(*right) {
-                let remainder = left % right;
-                return (quotient - i64::from(needs_floor_adjustment(remainder, *right))).into();
-            }
+        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &rhs.0)
+            && let Some(quotient) = left.checked_div(*right)
+        {
+            let remainder = left % right;
+            return (quotient - i64::from(needs_floor_adjustment(remainder, *right))).into();
         }
         self.big().div_floor(&rhs.big()).into()
     }
