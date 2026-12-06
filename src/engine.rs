@@ -92,7 +92,7 @@ impl Error {
         Localized(self, language)
     }
 
-    fn span(&self) -> Option<Span> {
+    pub(crate) fn span(&self) -> Option<Span> {
         match &self.kind {
             ErrorKind::Parse(error) => Some(error.span),
             ErrorKind::Type(error) => Some(error.span),
@@ -137,6 +137,11 @@ pub struct SourceStatement {
     pub source: Rc<str>,
     pub statement: Statement,
     pub primary: bool,
+}
+
+pub(crate) struct SourceIssue {
+    pub error: Error,
+    pub import_span: Option<Span>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -377,6 +382,51 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         Ok(statements)
     }
 
+    pub(crate) fn prepare_source_recovering(
+        &mut self,
+        text: &str,
+        path: &Path,
+    ) -> (Vec<SourceStatement>, Vec<SourceIssue>) {
+        let path = Rc::new(path.to_owned());
+        let source: Rc<str> = text.into();
+        let (mut parser, lex_error) = Parser::new_recovering(&source);
+        let mut units = Vec::new();
+        let mut issues = Vec::new();
+        let parse_issue = |error| SourceIssue {
+            error: Error {
+                path: path.as_ref().clone(),
+                kind: ErrorKind::Parse(Box::new(error)),
+                source: None,
+            },
+            import_span: None,
+        };
+        while let Some(statement) = parser.next_recovering(&mut self.names, &mut self.context) {
+            match statement {
+                Ok(statement) => {
+                    let import_span = match &statement {
+                        Statement::Import { module, .. } => Some(module.annotation.span),
+                        _ => None,
+                    };
+                    if let Err(error) =
+                        self.collect_statement(&source, &path, true, statement, &mut units)
+                    {
+                        issues.push(SourceIssue { error, import_span });
+                    }
+                }
+                Err(error) => {
+                    let interrupted = lex_error.is_some()
+                        && error.span.start == source.len()
+                        && matches!(error.kind, crate::parser::ParseErrorKind::Expected("nokta"));
+                    if !interrupted {
+                        issues.push(parse_issue(error));
+                    }
+                }
+            }
+        }
+        issues.extend(lex_error.map(parse_issue));
+        (units, issues)
+    }
+
     fn collect_source(
         &mut self,
         source: Rc<str>,
@@ -394,27 +444,39 @@ impl<I: BufRead, O: Write> Engine<I, O> {
             else {
                 return Ok(());
             };
-            if let Statement::Import { directory, module } = &statement {
-                let mut relative = PathBuf::new();
-                for segment in directory {
-                    relative.push(segment.as_ref());
-                }
-                relative.push(format!("{}.kip", module.identifier));
-                let imported = self.resolve_module(&path, &relative).ok_or_else(|| Error {
-                    path: path.as_ref().clone(),
-                    kind: ErrorKind::ModuleMissing(relative),
-                    source: None,
-                })?;
-                self.load_file(&imported, false, units)?;
-            } else {
-                units.push(SourceStatement {
-                    path: Rc::clone(&path),
-                    source: Rc::clone(&source),
-                    statement,
-                    primary,
-                });
-            }
+            self.collect_statement(&source, &path, primary, statement, units)?;
         }
+    }
+
+    fn collect_statement(
+        &mut self,
+        source: &Rc<str>,
+        path: &Rc<PathBuf>,
+        primary: bool,
+        statement: Statement,
+        units: &mut Vec<SourceStatement>,
+    ) -> Result<(), Error> {
+        if let Statement::Import { directory, module } = &statement {
+            let mut relative = PathBuf::new();
+            for segment in directory {
+                relative.push(segment.as_ref());
+            }
+            relative.push(format!("{}.kip", module.identifier));
+            let imported = self.resolve_module(path, &relative).ok_or_else(|| Error {
+                path: path.as_ref().clone(),
+                kind: ErrorKind::ModuleMissing(relative),
+                source: None,
+            })?;
+            self.load_file(&imported, false, units)?;
+        } else {
+            units.push(SourceStatement {
+                path: Rc::clone(path),
+                source: Rc::clone(source),
+                statement,
+                primary,
+            });
+        }
+        Ok(())
     }
 
     fn execute(

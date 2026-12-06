@@ -300,7 +300,10 @@ impl<'a> Proof<'a> {
             .iter()
             .map(|argument| self.expression(argument, locals, context, false))
             .collect::<Option<_>>()?;
-        let CallTarget::Definition { unit, name, order } = &selected.target else {
+        let CallTarget::Definition {
+            unit, name, order, ..
+        } = &selected.target
+        else {
             return None;
         };
         let (winner, positions) = self.unique_winner(&names, arguments, &shapes, locals)?;

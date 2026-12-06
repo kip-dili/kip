@@ -19,7 +19,7 @@ use index::Index;
 
 type ServerResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEBOUNCE: Duration = Duration::from_millis(70);
-const CACHE_VERSION: &str = concat!("kip-rust-lsp-v2-", env!("CARGO_PKG_VERSION"));
+const CACHE_VERSION: &str = concat!("kip-rust-lsp-v3-", env!("CARGO_PKG_VERSION"));
 
 pub fn run() -> ServerResult<()> {
     let (connection, threads) = Connection::stdio();
@@ -50,7 +50,7 @@ pub fn run() -> ServerResult<()> {
                     break;
                 }
                 server.update_due(&connection)?;
-                connection.sender.send(server.request(request).into())?;
+                server.respond(&connection, request)?;
             }
             Message::Notification(notification) => {
                 if notification.method == "exit" {
@@ -72,6 +72,7 @@ struct Server {
     engine: Engine<io::Empty, io::Sink>,
     prelude_context: ParseContext,
     prelude_checker: Checker,
+    prelude_units: usize,
     standard_library: Index,
     documents: HashMap<String, Document>,
     due: HashMap<String, Instant>,
@@ -106,15 +107,20 @@ impl Server {
             .prepare_prelude()
             .map_err(|error| io::Error::other(error.to_string()))?;
         let mut prelude_checker = Checker::default();
-        for unit in &library {
-            prelude_checker.predeclare(&unit.statement);
-            let _ = prelude_checker.check(&unit.statement);
-        }
-        let standard_library = Index::build(&library, &mut engine.names, &[]);
+        let checked = library
+            .iter()
+            .enumerate()
+            .map(|(id, unit)| {
+                prelude_checker.predeclare_unit(Some(id), &unit.statement);
+                prelude_checker.check_unit(Some(id), &unit.statement).ok()
+            })
+            .collect::<Vec<_>>();
+        let standard_library = Index::build(&library, &mut engine.names, &checked);
         Ok(Self {
             prelude_context: engine.context.clone(),
             engine,
             prelude_checker,
+            prelude_units: library.len(),
             standard_library,
             documents: HashMap::new(),
             due: HashMap::new(),
@@ -138,10 +144,24 @@ impl Server {
             .filter_map(|(uri, &time)| (time <= now).then_some(uri.clone()))
             .collect();
         for uri in documents {
-            self.due.remove(&uri);
-            self.analyze(&uri);
-            self.publish(connection, &uri)?;
+            self.flush_pending(connection, &uri)?;
         }
+        Ok(())
+    }
+
+    fn flush_pending(&mut self, connection: &Connection, uri: &str) -> ServerResult<()> {
+        if self.due.remove(uri).is_some() {
+            self.analyze(uri);
+            self.publish(connection, uri)?;
+        }
+        Ok(())
+    }
+
+    fn respond(&mut self, connection: &Connection, request: Request) -> ServerResult<()> {
+        if let Some(uri) = request.params["textDocument"]["uri"].as_str() {
+            self.flush_pending(connection, uri)?;
+        }
+        connection.sender.send(self.request(request).into())?;
         Ok(())
     }
 
@@ -199,10 +219,7 @@ impl Server {
                 self.publish(connection, uri)?;
             }
             "textDocument/didSave" => {
-                if self.due.remove(uri).is_some() {
-                    self.analyze(uri);
-                    self.publish(connection, uri)?;
-                }
+                self.flush_pending(connection, uri)?;
                 if let Some(document) = self.documents.get(uri)
                     && document.cacheable
                 {
@@ -238,28 +255,37 @@ impl Server {
         document.cacheable = false;
         let path = uri_path(uri).unwrap_or_else(|| PathBuf::from("<kip-document>"));
         self.engine.reset_parser(self.prelude_context.clone());
-        let statements = match self.engine.prepare_source(&document.text, &path) {
-            Ok(statements) => statements,
-            Err(error) => {
-                document.index = Index::default();
-                let (span, message) = match error.kind {
-                    ErrorKind::Parse(error) => (error.span, format!("Sözdizim hatası: {error}")),
-                    _ => (Span::default(), error.to_string()),
-                };
-                document
-                    .diagnostics
-                    .push(diagnostic(document, span, message));
-                return;
+        let (statements, issues) = self.engine.prepare_source_recovering(&document.text, &path);
+        for issue in issues {
+            let error = issue.error;
+            let span = issue
+                .import_span
+                .or_else(|| error.span())
+                .unwrap_or_default();
+            let message = match &error.kind {
+                ErrorKind::Parse(error) => format!("Sözdizim hatası: {error}"),
+                _ => error.to_string(),
+            };
+            let mut item = diagnostic(document, span, message);
+            if issue.import_span.is_some()
+                && let Some((source, span)) = error.source.as_deref().zip(error.span())
+            {
+                let lines = LineIndex::new(source);
+                item["relatedInformation"] = json!([{
+                    "location": { "uri": index::path_uri(&error.path), "range": source_range(&lines, source, span) },
+                    "message": error.to_string(),
+                }]);
             }
-        };
-        let mut checker = self.prelude_checker.clone();
-        for unit in &statements {
-            checker.predeclare(&unit.statement);
+            document.diagnostics.push(item);
         }
-        let mut references = Vec::new();
-        for unit in &statements {
-            match checker.check(&unit.statement) {
-                Ok(result) => references.extend(result.references),
+        let mut checker = self.prelude_checker.clone();
+        for (id, unit) in statements.iter().enumerate() {
+            checker.predeclare_unit(Some(self.prelude_units + id), &unit.statement);
+        }
+        let mut checked = Vec::with_capacity(statements.len());
+        for (id, unit) in statements.iter().enumerate() {
+            let result = match checker.check_unit(Some(self.prelude_units + id), &unit.statement) {
+                Ok(result) => Some(result),
                 Err(error) if unit.path.as_path() == path => {
                     let message = match &error.kind {
                         TypeErrorKind::UnknownName(name) => format!(
@@ -271,27 +297,27 @@ impl Server {
                     document
                         .diagnostics
                         .push(diagnostic(document, error.span, message));
+                    None
                 }
-                Err(_) => (),
-            }
+                Err(_) => None,
+            };
+            checked.push(result);
         }
         document.index = Index::build_with_base(
             &statements,
             &mut self.engine.names,
-            &references,
+            &checked,
             &self.standard_library,
+            self.prelude_units,
         );
         document.cacheable =
             document.diagnostics.is_empty() && statements.iter().all(|unit| unit.primary);
     }
 
-    fn request(&mut self, request: Request) -> Response {
+    fn request(&self, request: Request) -> Response {
         let uri = request.params["textDocument"]["uri"]
             .as_str()
             .unwrap_or_default();
-        if self.due.remove(uri).is_some() {
-            self.analyze(uri);
-        }
         let Some(document) = self.documents.get(uri) else {
             return Response::new_ok(request.id, Value::Null);
         };
@@ -392,9 +418,13 @@ fn diagnostic(document: &Document, span: Span, message: String) -> Value {
 }
 
 fn range(document: &Document, span: Span) -> Value {
+    source_range(&document.lines, &document.text, span)
+}
+
+fn source_range(lines: &LineIndex, text: &str, span: Span) -> Value {
     json!({
-        "start": position_json(document.lines.position(&document.text, span.start)),
-        "end": position_json(document.lines.position(&document.text, span.end)),
+        "start": position_json(lines.position(text, span.start)),
+        "end": position_json(lines.position(text, span.end)),
     })
 }
 
@@ -429,4 +459,80 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
         decoded.remove(0);
     }
     String::from_utf8(decoded).ok().map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_publishes_pending_diagnostics() -> ServerResult<()> {
+        let (server_connection, client) = Connection::memory();
+        let mut server = Server::new()?;
+        let uri = "file:///diagnostics.kip";
+        let source = "5'i yaz.\n";
+        server.notify(
+            &server_connection,
+            Notification::new(
+                "textDocument/didOpen".into(),
+                json!({ "textDocument": { "uri": uri, "version": 1, "text": source } }),
+            ),
+        )?;
+        client.receiver.try_recv()?;
+
+        for (version, text, errors) in [(2, "5'i yaz.\nuydurmak.\n", 1), (3, source, 0)] {
+            server.notify(
+                &server_connection,
+                Notification::new(
+                    "textDocument/didChange".into(),
+                    json!({
+                        "textDocument": { "uri": uri, "version": version },
+                        "contentChanges": [{ "text": text }]
+                    }),
+                ),
+            )?;
+            server.respond(
+                &server_connection,
+                Request::new(
+                    version.into(),
+                    "textDocument/hover".into(),
+                    json!({ "textDocument": { "uri": uri }, "position": { "line": 0, "character": 5 } }),
+                ),
+            )?;
+            let Message::Notification(notification) = client.receiver.try_recv()? else {
+                panic!("expected diagnostics before the hover response");
+            };
+            assert_eq!(notification.method, "textDocument/publishDiagnostics");
+            assert_eq!(notification.params["version"], version);
+            assert_eq!(
+                notification.params["diagnostics"].as_array().unwrap().len(),
+                errors
+            );
+            let Message::Response(response) = client.receiver.try_recv()? else {
+                panic!("expected a hover response");
+            };
+            assert!(response.result.is_some_and(|value| value.is_object()));
+            assert!(!server.due.contains_key(uri));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_edits_keep_preceding_editor_information() -> ServerResult<()> {
+        let mut server = Server::new()?;
+        let uri = "file:///recovery.kip";
+        for suffix in ["(", "\""] {
+            let text = format!("(5'le 2'nin toplamını) yaz.\n{suffix}");
+            server
+                .documents
+                .insert(uri.into(), Document::open(text, None));
+            server.analyze(uri);
+            let document = &server.documents[uri];
+            assert_eq!(document.diagnostics.len(), 1, "{suffix:?}");
+            assert!(document.index.at(uri, 22).is_some(), "{suffix:?}");
+            assert!(document.index.completions().any(|label| label == "toplam"));
+        }
+        Ok(())
+    }
 }

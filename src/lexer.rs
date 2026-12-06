@@ -69,14 +69,25 @@ pub fn is_letter(ch: char) -> bool {
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token<'_>>, LexError> {
+    let (tokens, error) = tokenize_prefix(source);
+    match error {
+        Some(error) => Err(error),
+        None => Ok(tokens),
+    }
+}
+
+pub(crate) fn tokenize_prefix(source: &str) -> (Vec<Token<'_>>, Option<LexError>) {
     let mut lexer = Lexer { source, offset: 0 };
     let mut tokens = Vec::new();
     loop {
-        let token = lexer.next()?;
+        let token = match lexer.next() {
+            Ok(token) => token,
+            Err(error) => return (tokens, Some(error)),
+        };
         let finished = token.kind == TokenKind::End;
         tokens.push(token);
         if finished {
-            return Ok(tokens);
+            return (tokens, None);
         }
     }
 }

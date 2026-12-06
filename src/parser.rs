@@ -9,7 +9,7 @@ use crate::ast::{
     Annotation, Case, Clause, Expression, Identifier, Name, Pattern, PatternKind, PrimitiveType,
     Statement, Type, TypeKind,
 };
-use crate::lexer::{LexError, Token, TokenKind, tokenize};
+use crate::lexer::{LexError, Token, TokenKind, tokenize, tokenize_prefix};
 use crate::morphology::Morphology;
 use crate::names::{
     NameResolver, conditional_root, converb_suffix, infinitive_root, reference_names,
@@ -253,13 +253,29 @@ pub struct Parser<'s> {
 
 impl<'s> Parser<'s> {
     pub fn new(source: &'s str) -> Result<Self> {
-        let mut tokens = tokenize(source)?;
-        tokens.pop();
-        Ok(Self {
+        Ok(Self::with_tokens(source, tokenize(source)?))
+    }
+
+    pub(crate) fn new_recovering(source: &'s str) -> (Self, Option<ParseError>) {
+        let (tokens, error) = tokenize_prefix(source);
+        (
+            Self::with_tokens(source, tokens),
+            error.map(ParseError::from),
+        )
+    }
+
+    fn with_tokens(source: &'s str, mut tokens: Vec<Token<'s>>) -> Self {
+        if tokens
+            .last()
+            .is_some_and(|token| token.kind == TokenKind::End)
+        {
+            tokens.pop();
+        }
+        Self {
             source,
             tokens,
             cursor: 0,
-        })
+        }
     }
 
     pub fn next_statement(
@@ -290,6 +306,23 @@ impl<'s> Parser<'s> {
         context.insert(&statement);
         self.cursor += end + 1;
         Ok(Some(statement))
+    }
+
+    pub(crate) fn next_recovering(
+        &mut self,
+        names: &mut NameResolver<'_>,
+        context: &mut ParseContext,
+    ) -> Option<Result<Statement>> {
+        match self.next_statement(names, context) {
+            Ok(statement) => statement.map(Ok),
+            Err(error) => {
+                let remaining = &self.tokens[self.cursor..];
+                let advance = first_top_level(remaining, |kind| matches!(kind, TokenKind::Period))
+                    .map_or(remaining.len(), |end| end + 1);
+                self.cursor += advance;
+                Some(Err(error))
+            }
+        }
     }
 
     pub fn expression(

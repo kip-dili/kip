@@ -288,7 +288,9 @@ impl Emitter<'_> {
                     _ => local.clone(),
                 });
             }
-            CallTarget::Definition { unit, name, order } => (*unit, name, order),
+            CallTarget::Definition {
+                unit, name, order, ..
+            } => (*unit, name, order),
             _ => return None,
         };
         let unit_kind = &self.units[unit].statement;

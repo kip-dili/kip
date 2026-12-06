@@ -1,17 +1,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::ast::{
-    Case, Clause, Expression, ExpressionKind, Identifier, Name, Pattern, PatternKind, Statement,
-    Type, TypeKind,
+    Case, Clause, Expression, ExpressionKind, Identifier, Name, Parameter, Pattern, PatternKind,
+    Statement, Type, TypeKind,
 };
 use crate::engine::{BUILTIN_ROOT, SourceStatement};
 use crate::names::NameResolver;
 use crate::render::Renderer;
 use crate::source::{LineIndex, Span};
-use crate::typecheck::{Reference, Term};
+use crate::typecheck::{CallTarget, Checked, ResolvedCall, Term};
 
 use super::position_json;
 
@@ -21,8 +22,15 @@ struct Symbol {
     hover: Option<String>,
     definition: Value,
     type_name: Option<String>,
-    arity: Option<usize>,
-    inputs: Vec<Option<String>>,
+    declaration: Option<(usize, Span)>,
+    inputs: Option<Vec<Input>>,
+}
+
+#[derive(Clone)]
+struct Input {
+    name: Option<Identifier>,
+    case: Case,
+    type_name: Option<String>,
 }
 
 #[derive(Clone)]
@@ -47,40 +55,48 @@ impl Index {
     pub fn build(
         statements: &[SourceStatement],
         resolver: &mut NameResolver<'_>,
-        references: &[Reference],
+        checked: &[Option<Checked>],
     ) -> Self {
-        Self::build_with_base(statements, resolver, references, &Self::default())
+        Self::build_with_base(statements, resolver, checked, &Self::default(), 0)
     }
 
     pub fn build_with_base(
         statements: &[SourceStatement],
         resolver: &mut NameResolver<'_>,
-        references: &[Reference],
+        checked: &[Option<Checked>],
         base: &Index,
+        unit_offset: usize,
     ) -> Self {
+        debug_assert_eq!(statements.len(), checked.len());
         let mut index = Self {
             symbols: base.symbols.clone(),
             types: base.types.clone(),
             labels: base.labels.clone(),
             ..Self::default()
         };
-        let types = references
+        let analysis = checked
             .iter()
-            .map(|reference| (reference.span, (&reference.name, &reference.ty)))
-            .collect::<HashMap<_, _>>();
+            .map(|checked| Analysis::new(checked.as_ref()))
+            .collect::<Vec<_>>();
         let mut renderer = Renderer::new(resolver);
         let mut sites = HashMap::new();
-        for unit in statements {
+        for (id, (unit, analysis)) in statements.iter().zip(&analysis).enumerate() {
             let site = sites
                 .entry(unit.path.as_path())
                 .or_insert_with(|| Site::new(unit));
-            index.register(site, &unit.statement, &types, &mut renderer);
+            index.register(
+                site,
+                &unit.statement,
+                &analysis.types,
+                &mut renderer,
+                unit_offset + id,
+            );
         }
-        for unit in statements {
+        for (unit, analysis) in statements.iter().zip(&analysis) {
             index.walk(
                 &sites[unit.path.as_path()],
                 &unit.statement,
-                &types,
+                analysis,
                 &mut renderer,
             );
         }
@@ -93,6 +109,7 @@ impl Index {
         statement: &Statement,
         types: &ReferenceTypes<'_>,
         renderer: &mut Renderer<'_, '_>,
+        unit: usize,
     ) {
         match statement {
             Statement::Function {
@@ -120,8 +137,14 @@ impl Index {
                         })
                     });
                 let hover = with_result(signature, result.as_deref());
-                self.global(site, name, Some(hover), type_name, Some(parameters.len()));
-                self.set_inputs(&name.identifier, parameters);
+                self.global(
+                    site,
+                    name,
+                    Some(hover),
+                    type_name,
+                    Some(function_inputs(parameters)),
+                    unit,
+                );
             }
             Statement::PrimitiveFunction {
                 name,
@@ -136,9 +159,9 @@ impl Index {
                     name,
                     Some(with_result(signature, Some(&result_text))),
                     type_name(result),
-                    Some(parameters.len()),
+                    Some(function_inputs(parameters)),
+                    unit,
                 );
-                self.set_inputs(&name.identifier, parameters);
             }
             Statement::Value { name, ty, value } => {
                 let ty = ty
@@ -146,7 +169,7 @@ impl Index {
                     .and_then(type_name)
                     .or_else(|| expression_type(value));
                 let hover = ty.as_ref().map(|ty| format!("{} {ty}", name.identifier));
-                self.global(site, name, hover, ty, None);
+                self.global(site, name, hover, ty, None, unit);
             }
             Statement::Type {
                 name, constructors, ..
@@ -154,7 +177,7 @@ impl Index {
                 let ty = name.identifier.to_string();
                 self.types
                     .insert(ty.clone(), site.location(name.annotation.span));
-                self.global(site, name, Some(ty.clone()), None, None);
+                self.global(site, name, Some(ty.clone()), None, None, unit);
                 for constructor in constructors {
                     let details = constructor
                         .fields
@@ -171,7 +194,18 @@ impl Index {
                             renderer.inflect_name(&name.identifier, Case::Possessive)
                         )),
                         Some(ty.clone()),
-                        Some(constructor.fields.len()),
+                        Some(
+                            constructor
+                                .fields
+                                .iter()
+                                .map(|field| Input {
+                                    name: None,
+                                    case: field.annotation.case,
+                                    type_name: type_name(field),
+                                })
+                                .collect(),
+                        ),
+                        unit,
                     );
                 }
             }
@@ -179,7 +213,7 @@ impl Index {
                 let ty = name.identifier.to_string();
                 self.types
                     .insert(ty.clone(), site.location(name.annotation.span));
-                self.global(site, name, Some(ty), None, None);
+                self.global(site, name, Some(ty), None, None, unit);
             }
             Statement::Import { .. } | Statement::Expression(_) => (),
         }
@@ -191,15 +225,16 @@ impl Index {
         name: &Name,
         hover: Option<String>,
         type_name: Option<String>,
-        arity: Option<usize>,
+        inputs: Option<Vec<Input>>,
+        unit: usize,
     ) {
         let symbol = Symbol {
             label: name.identifier.to_string(),
             hover,
             definition: site.location(name.annotation.span),
             type_name,
-            arity,
-            inputs: Vec::new(),
+            declaration: Some((unit, name.annotation.span)),
+            inputs,
         };
         self.labels.insert(symbol.label.clone());
         self.symbols
@@ -213,7 +248,7 @@ impl Index {
         &mut self,
         site: &Site<'_>,
         statement: &Statement,
-        types: &ReferenceTypes<'_>,
+        analysis: &Analysis<'_>,
         renderer: &mut Renderer<'_, '_>,
     ) {
         match statement {
@@ -239,7 +274,7 @@ impl Index {
                     self.type_occurrences(site, &parameter.ty);
                 }
                 for clause in clauses {
-                    self.clause(site, clause, &scope, None, types);
+                    self.clause(site, clause, &scope, None, analysis);
                 }
                 self.current_definition = None;
             }
@@ -252,7 +287,7 @@ impl Index {
                 }
             }
             Statement::Value { value, .. } | Statement::Expression(value) => {
-                self.expression(site, value, &HashMap::new(), types, None);
+                self.expression(site, value, &HashMap::new(), analysis, None);
             }
             Statement::Type { constructors, .. } => {
                 for constructor in constructors {
@@ -300,12 +335,38 @@ impl Index {
         site: &Site<'_>,
         expression: &Expression,
         scope: &Scope,
-        types: &ReferenceTypes<'_>,
+        analysis: &Analysis<'_>,
         arguments: Option<&[Expression]>,
     ) {
+        let types = &analysis.types;
         let span = expression.annotation.span;
         match &expression.kind {
             ExpressionKind::Reference { .. } => {
+                if let Some(call) = analysis.calls.get(&std::ptr::from_ref(expression).addr())
+                    && let CallTarget::Definition {
+                        unit,
+                        declaration,
+                        name,
+                        order,
+                    } = &call.target
+                    && let Some(symbol) = self.symbols.get(name).and_then(|symbols| {
+                        symbols
+                            .iter()
+                            .find(|symbol| symbol.declaration == Some((*unit, *declaration)))
+                    })
+                {
+                    let mut item = occurrence(span, symbol);
+                    item.type_name = term_type_name(&call.result).or(item.type_name);
+                    if let (Some(hover), Some(inputs), Some(arguments)) = (
+                        &mut item.hover,
+                        &symbol.inputs,
+                        arguments.filter(|args| !args.is_empty()),
+                    ) {
+                        append_argument_mapping(hover, inputs, arguments, order, types);
+                    }
+                    self.push(site, item);
+                    return;
+                }
                 let mut names = crate::names::reference_names(expression);
                 names.extend(types.get(&span).map(|(name, _)| (*name).clone()));
                 if let Some(local) = names.iter().find_map(|name| scope.get(name)) {
@@ -349,14 +410,14 @@ impl Index {
                 function,
                 arguments,
             } => {
-                self.expression(site, function, scope, types, Some(arguments));
+                self.expression(site, function, scope, analysis, Some(arguments));
                 for argument in arguments {
-                    self.expression(site, argument, scope, types, None);
+                    self.expression(site, argument, scope, analysis, None);
                 }
             }
             ExpressionKind::List(items) => {
                 for item in items {
-                    self.expression(site, item, scope, types, None);
+                    self.expression(site, item, scope, analysis, None);
                 }
                 self.push(
                     site,
@@ -370,7 +431,7 @@ impl Index {
                 );
             }
             ExpressionKind::Sequence(left, right) => {
-                self.expression(site, left, scope, types, None);
+                self.expression(site, left, scope, analysis, None);
                 if let ExpressionKind::Bind { name, value } = &left.kind {
                     let mut extended = scope.clone();
                     let typing = expression_type(value).or_else(|| {
@@ -388,18 +449,20 @@ impl Index {
                         typing.clone(),
                         typing,
                     );
-                    self.expression(site, right, &extended, types, None);
+                    self.expression(site, right, &extended, analysis, None);
                 } else {
-                    self.expression(site, right, scope, types, None);
+                    self.expression(site, right, scope, analysis, None);
                 }
             }
-            ExpressionKind::Bind { value, .. } => self.expression(site, value, scope, types, None),
+            ExpressionKind::Bind { value, .. } => {
+                self.expression(site, value, scope, analysis, None)
+            }
             ExpressionKind::Ascribe(ty, subexpression) => {
                 self.type_occurrences(site, ty);
-                self.expression(site, subexpression, scope, types, None);
+                self.expression(site, subexpression, scope, analysis, None);
             }
             ExpressionKind::Match { scrutinee, clauses } => {
-                self.expression(site, scrutinee, scope, types, None);
+                self.expression(site, scrutinee, scope, analysis, None);
                 let subject = crate::names::reference_names(scrutinee)
                     .iter()
                     .find_map(|name| scope.get(name).and_then(|symbol| symbol.hover.clone()))
@@ -410,7 +473,7 @@ impl Index {
                             .map(|(_, term)| term.to_string())
                     });
                 for clause in clauses {
-                    self.clause(site, clause, scope, subject.as_deref(), types);
+                    self.clause(site, clause, scope, subject.as_deref(), analysis);
                 }
             }
         }
@@ -422,11 +485,11 @@ impl Index {
         clause: &Clause,
         scope: &Scope,
         ty: Option<&str>,
-        types: &ReferenceTypes<'_>,
+        analysis: &Analysis<'_>,
     ) {
         let mut locals = scope.clone();
-        self.pattern(site, &clause.pattern, &mut locals, ty, types);
-        self.expression(site, &clause.body, &locals, types, None);
+        self.pattern(site, &clause.pattern, &mut locals, ty, &analysis.types);
+        self.expression(site, &clause.body, &locals, analysis, None);
     }
 
     fn pattern(
@@ -518,26 +581,13 @@ impl Index {
             hover: hover.or_else(|| Some(name.to_string())),
             definition: site.location(span),
             type_name: ty,
-            arity: None,
-            inputs: Vec::new(),
+            declaration: None,
+            inputs: None,
         };
         scope.insert(name.clone(), symbol.clone());
         let mut bound = occurrence(span, &symbol);
         bound.binding = true;
         self.push(site, bound);
-    }
-
-    fn set_inputs(&mut self, name: &Identifier, parameters: &[crate::ast::Parameter]) {
-        if let Some(symbol) = self
-            .symbols
-            .get_mut(name)
-            .and_then(|options| options.last_mut())
-        {
-            symbol.inputs = parameters
-                .iter()
-                .map(|parameter| type_name(&parameter.ty))
-                .collect();
-        }
     }
 
     fn resolve_symbol(
@@ -584,11 +634,17 @@ impl Index {
         let expected_result = types.get(&span).and_then(|(_, term)| term_type_name(term));
         variants.min_by_key(|symbol| {
             let arity = arguments.map_or(0, |arguments| {
-                usize::from(symbol.arity != Some(arguments.len()))
+                usize::from(symbol.inputs.as_ref().map(Vec::len) != Some(arguments.len()))
             });
             let mismatches = actual
                 .iter()
-                .filter(|ty| !symbol.inputs.iter().any(|name| name.as_ref() == Some(*ty)))
+                .filter(|ty| {
+                    !symbol
+                        .inputs
+                        .iter()
+                        .flatten()
+                        .any(|input| input.type_name.as_ref() == Some(*ty))
+                })
                 .count();
             let result = usize::from(
                 expected_result
@@ -696,6 +752,28 @@ impl Index {
 type Scope = HashMap<Identifier, Symbol>;
 type ReferenceTypes<'a> = HashMap<Span, (&'a Identifier, &'a Term)>;
 
+#[derive(Default)]
+struct Analysis<'a> {
+    types: ReferenceTypes<'a>,
+    calls: HashMap<usize, &'a ResolvedCall>,
+}
+
+impl<'a> Analysis<'a> {
+    fn new(checked: Option<&'a Checked>) -> Self {
+        let Some(checked) = checked else {
+            return Self::default();
+        };
+        Self {
+            types: checked
+                .references
+                .iter()
+                .map(|reference| (reference.span, (&reference.name, &reference.ty)))
+                .collect(),
+            calls: checked.calls.iter().map(|call| (call.site, call)).collect(),
+        }
+    }
+}
+
 struct Site<'a> {
     uri: String,
     source: &'a str,
@@ -747,6 +825,63 @@ fn occurrence(span: Span, symbol: &Symbol) -> Occurrence {
         definition: Some(symbol.definition.clone()),
         type_name: symbol.type_name.clone(),
         binding: false,
+    }
+}
+
+fn function_inputs(parameters: &[Parameter]) -> Vec<Input> {
+    parameters
+        .iter()
+        .map(|parameter| Input {
+            name: Some(parameter.name.identifier.clone()),
+            case: parameter.ty.annotation.case,
+            type_name: type_name(&parameter.ty),
+        })
+        .collect()
+}
+
+fn append_argument_mapping(
+    hover: &mut String,
+    inputs: &[Input],
+    arguments: &[Expression],
+    order: &[Option<usize>],
+    types: &ReferenceTypes<'_>,
+) {
+    hover.push_str("\n\n**Tip denetiminde argüman eşleşmesi**\n\n");
+    for (position, (input, argument)) in inputs.iter().zip(order).enumerate() {
+        let label = input.name.as_ref().map_or_else(
+            || format!("alan {}", position + 1),
+            |name| format!("`{name}`"),
+        );
+        let expected = case_label(input.case);
+        if let Some(index) = argument {
+            let argument = &arguments[*index];
+            let actual = case_label(argument.annotation.case);
+            let _ = write!(
+                hover,
+                "- Argüman {} ({actual}) → {label} ({expected})",
+                index + 1
+            );
+            if let Some((stem, _)) = types.get(&argument.annotation.span) {
+                let _ = write!(hover, " · kök `{stem}`");
+            }
+            hover.push('\n');
+        } else {
+            let _ = writeln!(hover, "- {label} ({expected}) bu çağrıda verilmedi");
+        }
+    }
+}
+
+fn case_label(case: Case) -> &'static str {
+    match case {
+        Case::Nominative => "yalın",
+        Case::Accusative => "belirtme",
+        Case::Dative => "yönelme",
+        Case::Locative => "bulunma",
+        Case::Ablative => "ayrılma",
+        Case::Genitive => "tamlayan",
+        Case::Instrumental => "araç",
+        Case::Conditional => "koşul",
+        Case::Possessive => "iyelik",
     }
 }
 

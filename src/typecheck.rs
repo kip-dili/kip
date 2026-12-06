@@ -184,6 +184,7 @@ pub(crate) enum CallTarget {
     Local(Identifier),
     Definition {
         unit: usize,
+        declaration: Span,
         name: Identifier,
         order: Vec<Option<usize>>,
     },
@@ -799,6 +800,7 @@ impl<'a> Inference<'a> {
                         if let Some(unit) = signature.unit {
                             self.record_call(expression, &ty, || CallTarget::Definition {
                                 unit,
+                                declaration: signature.declaration,
                                 name: name.clone(),
                                 order: mapping,
                             });

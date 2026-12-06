@@ -1,0 +1,14 @@
+{
+  "definitionAt": {
+    "line": 1,
+    "character": 6,
+    "expectedLine": 0,
+    "expectedCharacter": 48
+  },
+  "hoverChecks": [
+    {
+      "at": { "line": 1, "character": 6 },
+      "contains": ["dizge", "Tip denetiminde", "Argüman 1"]
+    }
+  ]
+}
