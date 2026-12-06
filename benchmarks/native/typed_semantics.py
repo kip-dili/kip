@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from standalone_workloads import ROOT
+from workloads import ROOT
 from verify import execute, file_effects, snapshot, verify_native, with_fixtures
 
 

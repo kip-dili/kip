@@ -246,13 +246,6 @@ rustc --edition=2024 -O dpll.rs -o dpll
 `KIPC_RUSTC` selects the Rust compiler for executable builds. By default
 `kipc` uses the toolchain that built it, or `rustc` on `PATH`.
 
-```bash
-python3 benchmarks/native/verify.py --interpreter target/release/kip --compiler target/release/kipc --mode both
-python3 benchmarks/native/specialization.py --interpreter target/release/kip --compiler target/release/kipc
-python3 benchmarks/native/benchmark.py --kip target/release/kip --kipc target/release/kipc
-python3 benchmarks/native/standalone.py --kipc target/release/kipc --warm-compiles 3
-```
-
 ### Language Server (kip-lsp)
 
 `kip-lsp` speaks LSP over stdio. You can run it directly for editor integration:
@@ -412,6 +405,22 @@ Useful test env vars:
 - `KIP_BIN`: path to a specific `kip` executable
 - `KIP_LSP_BIN`: path to a specific `kip-lsp` executable
 - `NODE_BIN`: path to a specific `node` executable
+
+## Benchmarks
+
+From the repository root on x86-64 Linux, run the benchmark suite with
+Python 3.10+ and the Rust toolchain installed.
+
+```bash
+python3 benchmarks/benchmark.py
+```
+
+The runner builds `kip` and `kipc` from the current checkout. It checks
+the output of both execution modes on SAT and UNSAT instances, prime
+generation, tail recursion, list operations, and startup. The Markdown
+report at `target/kip-benchmark.md` records the revision and median
+interpreter, compiled Kip, and compilation times. Use `--runs` to set the
+number of repetitions and `--report` to choose an output path.
 
 ## Morphological Analysis
 

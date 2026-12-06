@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from standalone_workloads import ROOT, workloads
+from workloads import ROOT, workloads
 from verify import compare_output, execute, file_effects, require_elf, snapshot
 
 
