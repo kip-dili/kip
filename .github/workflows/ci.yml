@@ -33,3 +33,11 @@ jobs:
         run: |
           cargo build --locked --release
           cargo build --locked --release --target wasm32-wasip1 --bin kip-playground
+
+      - name: Verify native compiler parity
+        run: |
+          python3 benchmarks/native/verify.py \
+            --interpreter target/release/kip \
+            --compiler target/release/kipc \
+            --mode both \
+            --rustc "$(rustup which rustc)"
