@@ -222,9 +222,11 @@ kip fmt program.kip
 kip fmt --check program.kip
 ```
 
-The command and language server use the same fixed style. The formatter
-normalizes spacing and indentation while preserving line grouping, comments,
-literal spellings, and case-marked identifiers.
+The command and language server use the same fixed style. The formatter puts
+complete statements on separate lines and gives simple matches consistent
+clause breaks. It wraps long expressions at token boundaries, using delimiter
+and clause structure for indentation. It preserves comments, literal spellings,
+and the layout that can affect how nested matches are parsed.
 
 ### Checking a Program
 
@@ -301,30 +303,32 @@ Both use `kip-lsp`.
 
 ### Visual Studio Code Plugin
 
-Prerequisites:
-- `kip-lsp` installed and available on `PATH`, or an absolute executable path
-- Node.js and npm (for building the extension)
+With `node` and `npm` on your `PATH`, build and export a VSIX from the
+repository root. CI uses Node.js 22.
 
-Install and run from source:
+```bash
+./build-vscode-extension.sh
+```
+
+The script writes `target/vscode-extension/kipdili.vsix`. Add `--install` to
+install the extension and its matching `kip-lsp` language server. This option
+requires Cargo and the VS Code `code` command on your `PATH`.
+
+```bash
+./build-vscode-extension.sh --install
+```
+
+To run the extension in the VS Code Extension Development Host, install
+`kip-lsp` first and run these commands from the repository root.
 
 ```bash
 cd vscode-plugin
-npm install
+npm ci --ignore-scripts
 npm run compile
 code --extensionDevelopmentPath=.
 ```
 
 In the Visual Studio Code Extension Development Host, open a `.kip` file.
-
-Package and install as a normal extension:
-
-```bash
-cd vscode-plugin
-npm install
-npm run compile
-npx vsce package
-code --install-extension kip-0.1.0.vsix
-```
 
 Useful Visual Studio Code settings:
 

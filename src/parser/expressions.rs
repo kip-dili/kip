@@ -11,7 +11,7 @@ impl<'s> Session<'s, '_, '_> {
     ) -> Result<Expression> {
         if let Some(parameter) = parameters.first()
             && let Some(comma) = first_top_level(tokens, |kind| matches!(kind, TokenKind::Comma))
-            && self.looks_like_pattern(&tokens[..comma])
+            && looks_like_pattern(&tokens[..comma])
         {
             let atoms = self.atoms(&tokens[..comma], false)?;
             if let Some((head, arguments)) = atoms.split_last() {
@@ -51,7 +51,7 @@ impl<'s> Session<'s, '_, '_> {
             return Ok(sequence(binding, body));
         }
 
-        if self.looks_like_pattern(head) {
+        if looks_like_pattern(head) {
             let mut atoms = self.atoms(head, false)?;
             if atoms.len() > 1 {
                 let scrutinee = atoms.remove(0);
@@ -69,7 +69,7 @@ impl<'s> Session<'s, '_, '_> {
             return Ok(sequence(first, body));
         }
         if let Some(next) = first_top_level(tail, |kind| matches!(kind, TokenKind::Comma))
-            && self.looks_like_pattern(&tail[..next])
+            && looks_like_pattern(&tail[..next])
         {
             let pattern = self.atoms(&tail[..next], false)?;
             return self.parse_match(first, &pattern, &tail[next + 1..]);
@@ -311,22 +311,6 @@ impl<'s> Session<'s, '_, '_> {
                 .any(|analysis| analysis.contains("<cv:ip>"))
     }
 
-    fn looks_like_pattern(&self, tokens: &Tokens<'_>) -> bool {
-        if matches!(
-            tokens.first().map(|token| &token.kind),
-            Some(TokenKind::OpenParen)
-        ) && group_end(tokens).is_ok_and(|end| end + 1 == tokens.len())
-        {
-            return self.looks_like_pattern(&tokens[1..tokens.len() - 1]);
-        }
-        tokens.last().is_some_and(|token| match &token.kind {
-            TokenKind::Word(word) => conditional_root(word).is_some(),
-            TokenKind::Literal(_, Case::Conditional)
-            | TokenKind::CloseBracket(Case::Conditional) => true,
-            _ => false,
-        })
-    }
-
     fn parse_match(
         &mut self,
         scrutinee: Expression,
@@ -351,16 +335,9 @@ impl<'s> Session<'s, '_, '_> {
             matches!(kind, TokenKind::Semicolon | TokenKind::Comma)
         })
         .filter(|&i| {
-            if matches!(rest[i].kind, TokenKind::Comma)
-                && !matches!(
-                    rest.get(i + 1).map(|token| &token.kind),
-                    Some(TokenKind::Word("değilse"))
-                )
-            {
-                return false;
-            }
-            first_top_level(&rest[i + 1..], |kind| matches!(kind, TokenKind::Comma))
-                .is_some_and(|comma| self.looks_like_pattern(&rest[i + 1..i + 1 + comma]))
+            clause_separator(rest, i)
+                && first_top_level(&rest[i + 1..], |kind| matches!(kind, TokenKind::Comma))
+                    .is_some_and(|comma| looks_like_pattern(&rest[i + 1..i + 1 + comma]))
         })
         .collect::<Vec<_>>();
         let outer_column = separators
@@ -379,7 +356,7 @@ impl<'s> Session<'s, '_, '_> {
             let mut body_start = 0;
             let nested_head =
                 top_level(body, |kind| matches!(kind, TokenKind::Comma)).any(|comma| {
-                    let nested = self.looks_like_pattern(&body[body_start..comma]);
+                    let nested = looks_like_pattern(&body[body_start..comma]);
                     body_start = comma + 1;
                     nested
                 });
@@ -709,6 +686,71 @@ impl<'s> Session<'s, '_, '_> {
         }
         arities
     }
+}
+
+pub(crate) fn clause_separator(tokens: &[Token<'_>], index: usize) -> bool {
+    match tokens[index].kind {
+        TokenKind::Semicolon => index + 1 < tokens.len(),
+        TokenKind::Comma => matches!(
+            tokens.get(index + 1).map(|token| &token.kind),
+            Some(TokenKind::Word("değilse"))
+        ),
+        _ => false,
+    }
+}
+
+pub(crate) fn ends_pattern(kind: &TokenKind<'_>) -> bool {
+    match kind {
+        TokenKind::Word(word) => conditional_root(word).is_some(),
+        TokenKind::Literal(_, Case::Conditional) | TokenKind::CloseBracket(Case::Conditional) => {
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn may_depend_on_indentation(tokens: &[Token<'_>]) -> bool {
+    #[derive(Default)]
+    struct Scope {
+        pattern_commas: usize,
+        ends_pattern: bool,
+    }
+
+    // parse_match consults line layout when a possible clause separator
+    // follows both the outer pattern and the start of a nested match.
+    let mut scopes = vec![Scope::default()];
+    for (index, token) in tokens.iter().enumerate() {
+        let nested = scopes.len() > 1;
+        let scope = scopes.last_mut().unwrap();
+        if scope.pattern_commas >= 2 && clause_separator(tokens, index) {
+            return true;
+        }
+        match token.kind {
+            TokenKind::OpenParen | TokenKind::OpenBracket => scopes.push(Scope::default()),
+            TokenKind::CloseParen | TokenKind::CloseBracket(_) if nested => {
+                let child = scopes.pop().unwrap();
+                scopes.last_mut().unwrap().ends_pattern = ends_pattern(&token.kind)
+                    || matches!(token.kind, TokenKind::CloseParen) && child.ends_pattern;
+            }
+            TokenKind::Comma => {
+                scope.pattern_commas += usize::from(scope.ends_pattern);
+                scope.ends_pattern = false;
+            }
+            _ => scope.ends_pattern = ends_pattern(&token.kind),
+        }
+    }
+    false
+}
+
+fn looks_like_pattern(tokens: &Tokens<'_>) -> bool {
+    if matches!(
+        tokens.first().map(|token| &token.kind),
+        Some(TokenKind::OpenParen)
+    ) && group_end(tokens).is_ok_and(|end| end + 1 == tokens.len())
+    {
+        return looks_like_pattern(&tokens[1..tokens.len() - 1]);
+    }
+    tokens.last().is_some_and(|token| ends_pattern(&token.kind))
 }
 
 fn pattern_binders(pattern: &Pattern, seen: &mut HashSet<Identifier>) -> Result<()> {

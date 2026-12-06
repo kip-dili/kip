@@ -2,6 +2,8 @@
 mod expressions;
 mod types;
 
+pub(crate) use expressions::{clause_separator, ends_pattern, may_depend_on_indentation};
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -650,7 +652,7 @@ fn close(kind: &TokenKind<'_>) -> bool {
     matches!(kind, TokenKind::CloseParen | TokenKind::CloseBracket(_))
 }
 
-fn top_level(
+pub(crate) fn top_level(
     tokens: &Tokens<'_>,
     predicate: impl Fn(&TokenKind<'_>) -> bool,
 ) -> impl Iterator<Item = usize> {

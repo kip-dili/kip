@@ -45,4 +45,6 @@ npm test
 code --extensionDevelopmentPath=.
 ```
 
-Use "Run Extension" in Visual Studio Code or `npm run package` to build a `.vsix`.
+From the repository root, run `./build-vscode-extension.sh` to export
+`target/vscode-extension/kipdili.vsix`. Run `./build-vscode-extension.sh --install`
+to also install `kip-lsp` with Cargo and the extension with the VS Code `code` command.
