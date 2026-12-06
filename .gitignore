@@ -8,6 +8,7 @@ dist-*
 /target/
 .DS_Store
 *.iz
+*.iz.lock
 AGENTS.md
 CLAUDE.md
 .vscode/

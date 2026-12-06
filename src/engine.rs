@@ -149,6 +149,8 @@ struct ModuleCache {
     key: u64,
     dependencies: Vec<(PathBuf, String)>,
     statements: Vec<SourceStatement>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    editor: Option<crate::cache::EditorSnapshot>,
 }
 
 pub struct Engine<I, O> {
@@ -250,13 +252,22 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         }
         if !dependencies.is_empty() {
             dependencies.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            let cache = ModuleCache {
-                key,
-                dependencies,
-                statements,
-            };
-            crate::cache::write_json(&path.with_extension("iz"), &cache)
-                .map_err(|error| source_error(&path, "", ErrorKind::Io(error)))?;
+            let cache_path = path.with_extension("iz");
+            crate::cache::with_module_lock(&cache_path, || {
+                let editor = crate::cache::read_editor(&cache_path).filter(|editor| {
+                    dependencies
+                        .iter()
+                        .any(|(file, source)| *file == path && *source == editor.source)
+                });
+                let cache = ModuleCache {
+                    key,
+                    dependencies,
+                    statements,
+                    editor,
+                };
+                crate::cache::write_json(&cache_path, &cache)
+            })
+            .map_err(|error| source_error(&path, "", ErrorKind::Io(error)))?;
         }
         Ok(())
     }

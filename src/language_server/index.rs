@@ -14,7 +14,8 @@ use crate::render::Renderer;
 use crate::source::{LineIndex, Span};
 use crate::typecheck::{CallTarget, Checked, ResolvedCall, Term};
 
-use super::position_json;
+use super::reorder::{ReorderSite, flat_call};
+use super::{position_json, uri::file_uri};
 
 #[derive(Clone)]
 struct Symbol {
@@ -48,6 +49,7 @@ pub(super) struct Index {
     occurrences: HashMap<String, Vec<Occurrence>>,
     types: HashMap<String, Value>,
     labels: BTreeSet<String>,
+    reorder_sites: HashMap<String, Vec<ReorderSite>>,
     current_definition: Option<Value>,
 }
 
@@ -57,7 +59,7 @@ impl Index {
         resolver: &mut NameResolver<'_>,
         checked: &[Option<Checked>],
     ) -> Self {
-        Self::build_with_base(statements, resolver, checked, &Self::default(), 0)
+        Self::build_with_base(statements, resolver, checked, &Self::default(), 0, None)
     }
 
     pub fn build_with_base(
@@ -66,6 +68,7 @@ impl Index {
         checked: &[Option<Checked>],
         base: &Index,
         unit_offset: usize,
+        primary_uri: Option<&str>,
     ) -> Self {
         debug_assert_eq!(statements.len(), checked.len());
         let mut index = Self {
@@ -83,7 +86,7 @@ impl Index {
         for (id, (unit, analysis)) in statements.iter().zip(&analysis).enumerate() {
             let site = sites
                 .entry(unit.path.as_path())
-                .or_insert_with(|| Site::new(unit));
+                .or_insert_with(|| Site::new(unit, primary_uri));
             index.register(
                 site,
                 &unit.statement,
@@ -363,6 +366,14 @@ impl Index {
                         arguments.filter(|args| !args.is_empty()),
                     ) {
                         append_argument_mapping(hover, inputs, arguments, order, types);
+                        if let Some(candidate) =
+                            flat_call(site.source, expression, arguments, order)
+                        {
+                            self.reorder_sites
+                                .entry(site.uri.clone())
+                                .or_default()
+                                .push(candidate);
+                        }
                     }
                     self.push(site, item);
                     return;
@@ -672,9 +683,15 @@ impl Index {
 
     pub fn occurrences(&self, uri: &str) -> impl Iterator<Item = &Occurrence> {
         self.occurrences
-            .iter()
-            .filter(move |(key, _)| *key == uri || super::uri_path(uri) == super::uri_path(key))
-            .flat_map(|(_, occurrences)| occurrences)
+            .get(uri)
+            .or_else(|| {
+                let path = super::uri_path(uri)?;
+                self.occurrences.iter().find_map(|(key, entries)| {
+                    (super::uri_path(key).as_ref() == Some(&path)).then_some(entries)
+                })
+            })
+            .into_iter()
+            .flatten()
     }
 
     pub fn at(&self, uri: &str, offset: usize) -> Option<&Occurrence> {
@@ -698,6 +715,23 @@ impl Index {
         self.labels.iter().map(String::as_str)
     }
 
+    pub fn reorder_site(&self, uri: &str, path: &Path, selection: Span) -> Option<ReorderSite> {
+        self.reorder_sites
+            .get(uri)
+            .or_else(|| self.reorder_sites.get(&path_uri(path)))?
+            .iter()
+            .filter(|candidate| {
+                let span = candidate.span;
+                if selection.start == selection.end {
+                    span.start <= selection.start && selection.start < span.end
+                } else {
+                    span.start < selection.end && selection.start < span.end
+                }
+            })
+            .min_by_key(|candidate| candidate.span.end - candidate.span.start)
+            .copied()
+    }
+
     pub fn snapshot(&self, uri: &str) -> Value {
         let occurrences = self
             .occurrences(uri)
@@ -712,7 +746,11 @@ impl Index {
                 })
             })
             .collect::<Vec<_>>();
-        json!({ "occurrences": occurrences, "types": self.types, "labels": self.labels })
+        let sites = self.reorder_sites.get(uri).or_else(|| {
+            let path = super::uri_path(uri)?;
+            self.reorder_sites.get(&path_uri(&path))
+        });
+        json!({ "occurrences": occurrences, "types": self.types, "labels": self.labels, "reorderSites": sites })
     }
 
     pub fn restore(uri: String, text: &str, snapshot: Value) -> Option<Self> {
@@ -740,9 +778,18 @@ impl Index {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let reorder_sites =
+            serde_json::from_value::<Option<Vec<ReorderSite>>>(snapshot["reorderSites"].clone())
+                .ok()?
+                .unwrap_or_default();
+        let reorder_sites = reorder_sites
+            .into_iter()
+            .filter(|site| site.valid_for(text))
+            .collect();
         Some(Self {
             types,
             labels,
+            reorder_sites: HashMap::from([(uri.clone(), reorder_sites)]),
             occurrences: HashMap::from([(uri, occurrences)]),
             ..Self::default()
         })
@@ -781,9 +828,11 @@ struct Site<'a> {
 }
 
 impl<'a> Site<'a> {
-    fn new(unit: &'a SourceStatement) -> Self {
+    fn new(unit: &'a SourceStatement, primary_uri: Option<&str>) -> Self {
         Self {
-            uri: path_uri(&unit.path),
+            uri: primary_uri
+                .filter(|_| unit.primary)
+                .map_or_else(|| path_uri(&unit.path), str::to_owned),
             source: &unit.source,
             lines: LineIndex::new(&unit.source),
         }
@@ -813,9 +862,9 @@ pub(super) fn path_uri(path: &Path) -> String {
         let local = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("lib")
             .join(relative);
-        return format!("file://{}", local.display());
+        return file_uri(&local);
     }
-    format!("file://{}", path.display())
+    file_uri(path)
 }
 
 fn occurrence(span: Span, symbol: &Symbol) -> Occurrence {

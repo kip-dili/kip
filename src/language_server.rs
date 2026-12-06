@@ -1,7 +1,9 @@
 //! The Kip language server's document lifecycle and LSP requests.
 mod index;
+mod reorder;
+mod uri;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -10,16 +12,17 @@ use std::time::{Duration, Instant};
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 
-use crate::engine::{Engine, ErrorKind};
+use crate::engine::{BUILTIN_ROOT, Engine, ErrorKind};
 use crate::parser::ParseContext;
 use crate::source::{LineIndex, Position, Span, format_document};
 use crate::typecheck::{Checker, TypeErrorKind};
 
 use index::Index;
+use uri::file_path as uri_path;
 
 type ServerResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEBOUNCE: Duration = Duration::from_millis(70);
-const CACHE_VERSION: &str = concat!("kip-rust-lsp-v3-", env!("CARGO_PKG_VERSION"));
+const CACHE_VERSION: &str = concat!("kip-rust-lsp-v4-", env!("CARGO_PKG_VERSION"));
 
 pub fn run() -> ServerResult<()> {
     let (connection, threads) = Connection::stdio();
@@ -31,6 +34,7 @@ pub fn run() -> ServerResult<()> {
         "typeDefinitionProvider": true,
         "documentHighlightProvider": true,
         "documentFormattingProvider": true,
+        "codeActionProvider": { "codeActionKinds": ["refactor.rewrite"] },
         "completionProvider": { "triggerCharacters": ["-", "'"] }
     }))?;
 
@@ -72,7 +76,7 @@ struct Server {
     engine: Engine<io::Empty, io::Sink>,
     prelude_context: ParseContext,
     prelude_checker: Checker,
-    prelude_units: usize,
+    prelude: Vec<crate::engine::SourceStatement>,
     standard_library: Index,
     documents: HashMap<String, Document>,
     due: HashMap<String, Instant>,
@@ -85,6 +89,8 @@ struct Document {
     index: Index,
     diagnostics: Vec<Value>,
     cacheable: bool,
+    dependencies: HashSet<PathBuf>,
+    failed_import: bool,
 }
 
 impl Document {
@@ -96,6 +102,8 @@ impl Document {
             index: Index::default(),
             diagnostics: Vec::new(),
             cacheable: false,
+            dependencies: HashSet::new(),
+            failed_import: false,
         }
     }
 }
@@ -120,7 +128,7 @@ impl Server {
             prelude_context: engine.context.clone(),
             engine,
             prelude_checker,
-            prelude_units: library.len(),
+            prelude: library,
             standard_library,
             documents: HashMap::new(),
             due: HashMap::new(),
@@ -167,6 +175,17 @@ impl Server {
 
     fn notify(&mut self, connection: &Connection, notification: Notification) -> ServerResult<()> {
         let params = notification.params;
+        if notification.method == "workspace/didChangeWatchedFiles" {
+            if let Some(changes) = params["changes"].as_array() {
+                let paths = changes
+                    .iter()
+                    .filter_map(|change| uri_path(change["uri"].as_str()?))
+                    .map(|path| path.canonicalize().unwrap_or(path))
+                    .collect();
+                self.schedule_importers(&paths);
+            }
+            return Ok(());
+        }
         let Some(uri) = params["textDocument"]["uri"].as_str() else {
             return Ok(());
         };
@@ -225,10 +244,24 @@ impl Server {
                 {
                     let _ = write_cache(uri, document);
                 }
+                if let Some(path) = uri_path(uri) {
+                    self.schedule_importers(&HashSet::from([path.canonicalize().unwrap_or(path)]));
+                }
             }
             _ => (),
         }
         Ok(())
+    }
+
+    fn schedule_importers(&mut self, paths: &HashSet<PathBuf>) {
+        if !paths.is_empty() {
+            let due = Instant::now() + DEBOUNCE;
+            for (uri, document) in &self.documents {
+                if document.failed_import || !document.dependencies.is_disjoint(paths) {
+                    self.due.insert(uri.clone(), due);
+                }
+            }
+        }
     }
 
     fn publish(&self, connection: &Connection, uri: &str) -> ServerResult<()> {
@@ -256,8 +289,22 @@ impl Server {
         let path = uri_path(uri).unwrap_or_else(|| PathBuf::from("<kip-document>"));
         self.engine.reset_parser(self.prelude_context.clone());
         let (statements, issues) = self.engine.prepare_source_recovering(&document.text, &path);
+        document.dependencies = self
+            .engine
+            .modules()
+            .into_iter()
+            .filter(|path| !path.starts_with(BUILTIN_ROOT))
+            .map(std::path::Path::to_path_buf)
+            .collect();
+        document.failed_import = false;
         for issue in issues {
             let error = issue.error;
+            if issue.import_span.is_some() {
+                if error.path != path {
+                    document.dependencies.insert(error.path.clone());
+                }
+                document.failed_import = true;
+            }
             let span = issue
                 .import_span
                 .or_else(|| error.span())
@@ -280,11 +327,11 @@ impl Server {
         }
         let mut checker = self.prelude_checker.clone();
         for (id, unit) in statements.iter().enumerate() {
-            checker.predeclare_unit(Some(self.prelude_units + id), &unit.statement);
+            checker.predeclare_unit(Some(self.prelude.len() + id), &unit.statement);
         }
         let mut checked = Vec::with_capacity(statements.len());
         for (id, unit) in statements.iter().enumerate() {
-            let result = match checker.check_unit(Some(self.prelude_units + id), &unit.statement) {
+            let result = match checker.check_unit(Some(self.prelude.len() + id), &unit.statement) {
                 Ok(result) => Some(result),
                 Err(error) if unit.path.as_path() == path => {
                     let message = match &error.kind {
@@ -308,13 +355,19 @@ impl Server {
             &mut self.engine.names,
             &checked,
             &self.standard_library,
-            self.prelude_units,
+            self.prelude.len(),
+            Some(uri),
         );
-        document.cacheable =
-            document.diagnostics.is_empty() && statements.iter().all(|unit| unit.primary);
+        document.cacheable = document.diagnostics.is_empty() && document.dependencies.is_empty();
     }
 
-    fn request(&self, request: Request) -> Response {
+    fn request(&mut self, request: Request) -> Response {
+        if request.method == "textDocument/codeAction" {
+            let result = self
+                .reorder_action(&request.params)
+                .map_or_else(|| json!([]), |action| json!([action]));
+            return Response::new_ok(request.id, result);
+        }
         let uri = request.params["textDocument"]["uri"]
             .as_str()
             .unwrap_or_default();
@@ -384,13 +437,11 @@ impl Server {
 
 fn read_cache(uri: &str, source: &str) -> Option<Index> {
     let path = uri_path(uri)?.with_extension("iz");
-    let file = fs::File::open(path).ok()?;
-    let value: Value = serde_json::from_reader(io::BufReader::new(file)).ok()?;
-    if value.get("version")?.as_str()? != CACHE_VERSION || value.get("source")?.as_str()? != source
-    {
+    let editor = crate::cache::read_editor(&path)?;
+    if editor.version != CACHE_VERSION || editor.source != source {
         return None;
     }
-    Index::restore(uri.to_owned(), source, value.get("index")?.clone())
+    Index::restore(uri.to_owned(), source, editor.index)
 }
 
 fn write_cache(uri: &str, document: &Document) -> io::Result<()> {
@@ -405,12 +456,14 @@ fn write_cache(uri: &str, document: &Document) -> io::Result<()> {
         return Ok(());
     }
     let path = path.with_extension("iz");
-    let record = json!({
-        "version": CACHE_VERSION,
-        "source": document.text,
-        "index": document.index.snapshot(uri),
-    });
-    crate::cache::write_json(&path, &record)
+    crate::cache::write_editor(
+        &path,
+        crate::cache::EditorSnapshot {
+            version: CACHE_VERSION.into(),
+            source: document.text.clone(),
+            index: document.index.snapshot(uri),
+        },
+    )
 }
 
 fn diagnostic(document: &Document, span: Span, message: String) -> Value {
@@ -437,28 +490,6 @@ fn position(value: &Value) -> Option<Position> {
 
 fn position_json(position: Position) -> Value {
     json!({"line": position.line, "character": position.character})
-}
-
-fn uri_path(uri: &str) -> Option<PathBuf> {
-    let path = uri.strip_prefix("file://")?.as_bytes();
-    let mut decoded = Vec::with_capacity(path.len());
-    let mut index = 0;
-    while index < path.len() {
-        if path[index] == b'%' && index + 2 < path.len() {
-            let a = char::from(path[index + 1]).to_digit(16)?;
-            let b = char::from(path[index + 2]).to_digit(16)?;
-            decoded.push((a * 16 + b) as u8);
-            index += 3;
-        } else {
-            decoded.push(path[index]);
-            index += 1;
-        }
-    }
-    #[cfg(windows)]
-    if decoded.get(2) == Some(&b':') && decoded.first() == Some(&b'/') {
-        decoded.remove(0);
-    }
-    String::from_utf8(decoded).ok().map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -533,6 +564,102 @@ mod tests {
             assert!(document.index.at(uri, 22).is_some(), "{suffix:?}");
             assert!(document.index.completions().any(|label| label == "toplam"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn untitled_definitions_use_the_client_uri() -> ServerResult<()> {
+        let mut server = Server::new()?;
+        let uri = "untitled:Untitled-1";
+        let text = "merhaba, 7'dir.\nmerhabayı yaz.\n";
+        server
+            .documents
+            .insert(uri.into(), Document::open(text.into(), None));
+        server.analyze(uri);
+
+        let document = &server.documents[uri];
+        let offset = text.rfind("merhabayı").unwrap() + 1;
+        let occurrence = document.index.at(uri, offset).unwrap();
+        assert_eq!(occurrence.definition.as_ref().unwrap()["uri"], uri);
+        assert!(document.diagnostics.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn editor_save_preserves_the_module_cache() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("program.kip");
+        let text = "5'i yaz.\n";
+        fs::write(&path, text)?;
+        let cache = path.with_extension("iz");
+        let build = || -> ServerResult<()> {
+            let mut engine = Engine::new(io::empty(), io::sink())?;
+            let library = engine.prepare_prelude()?;
+            engine.check_statements(&library)?;
+            engine.build_file(&path)?;
+            Ok(())
+        };
+        build()?;
+        let before: Value = serde_json::from_reader(fs::File::open(&cache)?)?;
+        assert!(before["statements"].is_array());
+
+        let mut server = Server::new()?;
+        let uri = uri::file_uri(&path);
+        server
+            .documents
+            .insert(uri.clone(), Document::open(text.into(), None));
+        server.analyze(&uri);
+        write_cache(&uri, &server.documents[&uri])?;
+        let after: Value = serde_json::from_reader(fs::File::open(&cache)?)?;
+        assert_eq!(after["key"], before["key"]);
+        assert_eq!(after["dependencies"], before["dependencies"]);
+        assert_eq!(after["statements"], before["statements"]);
+        assert!(read_cache(&uri, text).is_some());
+        build()?;
+        assert!(read_cache(&uri, text).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn watched_files_refresh_imported_definitions() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let uri = uri::file_uri(&directory.path().join("program.kip"));
+        let imported = directory.path().join("işaret.kip");
+        let declaration = "(bu tam-sayıyla) işareti, 7'dir.\n";
+        fs::write(&imported, declaration)?;
+
+        let text = "işareti yükle.\n(5'le işaretini) yaz.\n";
+        let offset = text.find("işaretini").unwrap() + 1;
+        let definition_line = |server: &Server| {
+            server.documents[&uri]
+                .index
+                .at(&uri, offset)
+                .unwrap()
+                .definition
+                .as_ref()
+                .unwrap()["range"]["start"]["line"]
+                .as_u64()
+                .unwrap()
+        };
+        let (connection, _client) = Connection::memory();
+        let mut server = Server::new()?;
+        server
+            .documents
+            .insert(uri.clone(), Document::open(text.into(), None));
+        server.analyze(&uri);
+        assert_eq!(definition_line(&server), 0);
+
+        fs::write(&imported, format!("\n{declaration}"))?;
+        server.notify(
+            &connection,
+            Notification::new(
+                "workspace/didChangeWatchedFiles".into(),
+                json!({ "changes": [{ "uri": uri::file_uri(&imported), "type": 2 }] }),
+            ),
+        )?;
+        assert!(server.due.contains_key(&uri));
+        server.flush_pending(&connection, &uri)?;
+        assert_eq!(definition_line(&server), 1);
         Ok(())
     }
 }
