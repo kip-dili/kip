@@ -136,6 +136,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "test": "npm run compile && node test/lifecycle.test.cjs",
     "watch": "tsc -w -p ./",
     "package": "npm run compile && vsce package",
     "lint": "eslint src --ext .ts"

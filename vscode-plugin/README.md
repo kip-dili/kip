@@ -40,8 +40,8 @@ If Visual Studio Code cannot find `kip-lsp`, set this in your user settings:
 ## Development
 ```bash
 cd vscode-plugin
-npm install
-npm run compile
+npm ci --ignore-scripts
+npm test
 code --extensionDevelopmentPath=.
 ```
 
