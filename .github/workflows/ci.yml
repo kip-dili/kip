@@ -46,3 +46,4 @@ jobs:
             --interpreter target/release/kip \
             --mode both \
             --rustc "$(rustup which rustc)"
+          python3 benchmarks/native/test_reduce.py

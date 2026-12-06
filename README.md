@@ -454,6 +454,18 @@ report at `target/kip-benchmark.md` records the revision and median
 interpreter, compiled Kip, and compilation times. Use `--runs` to set the
 number of repetitions and `--report` to choose an output path.
 
+### Reducing a Native Disagreement
+
+```bash
+python3 benchmarks/native/reduce.py program.kip -o reduced.kip
+```
+
+The reducer builds Kip from the checkout, compares interpreter and native
+behavior in fresh copies, and removes lines while preserving both outcomes.
+It compares exit status, stdout, stderr, and file changes, then replays the
+result before writing it. Use `--root` to include a wider import or data
+directory and `--compiler` to compare an archived compiler command.
+
 ## Morphological Analysis
 
 Kip uses [TRmorph](https://github.com/coltekin/TRmorph) for Turkish morphological analysis. When a word has multiple possible parses (e.g., "takası" could be "taka + possessive" or "takas + accusative"), Kip carries all candidates through parsing and resolves ambiguity during type checking.
