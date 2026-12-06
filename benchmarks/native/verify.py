@@ -3,6 +3,7 @@
 
 import argparse
 import concurrent.futures
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,14 @@ GENERAL_RUNTIME_MARKERS = {
 }
 
 
+@dataclass(frozen=True)
+class InterpreterResult:
+    process: subprocess.CompletedProcess
+    directory: Path
+    effects: dict[Path, bytes | None]
+    runtime_failure: bool
+
+
 def compiler_command(command):
     return [Path(command[0]).resolve(), *command[1:]]
 
@@ -49,7 +58,7 @@ def execute(command, directory, environment, stdin=b"", *, timings=None, phase=N
 
 
 def with_fixtures(root, directory, group):
-    ignore = shutil.ignore_patterns("*.tmp", "*.iz")
+    ignore = shutil.ignore_patterns("*.tmp", "*.iz", "*.iz.lock")
     shutil.copytree(root / "tests" / group, directory / "tests" / group, ignore=ignore)
     shutil.copytree(root / "lib", directory / "lib", ignore=ignore)
 
@@ -72,7 +81,7 @@ def snapshot(directory):
     return {
         path.relative_to(directory): path.read_bytes()
         for path in directory.rglob("*")
-        if path.is_file() and path.suffix != ".iz"
+        if path.is_file() and not path.name.endswith((".iz", ".iz.lock"))
     }
 
 
@@ -99,6 +108,19 @@ def compare_output(actual, directory, expected, interpreted):
             raise RuntimeError(f"{stream} differs: {result!r} != {reference!r}")
 
 
+def golden_lines(output):
+    return [line for raw in output.split(b"\n") if (line := raw.removesuffix(b"\r"))]
+
+
+def passes_build(args, case, path, environment, flags=()):
+    # Run against a fresh fixture. Execution can modify the inputs, and
+    # --build writes parsed module caches alongside its sources.
+    checked = case / "checked"
+    with_fixtures(args.root, checked, path.parent.name)
+    build = execute([args.interpreter, *flags, "--build", path], checked, environment)
+    return build.returncode == 0
+
+
 def require_elf(artifact):
     with artifact.open("rb") as stream:
         header = stream.read(20)
@@ -114,7 +136,7 @@ def require_typed_source(emitted):
     return len(source)
 
 
-def verify_native(mode, args, case, path, environment, stdin, argv, expected, interpreted, effects):
+def verify_native(mode, args, case, path, environment, stdin, argv, reference):
     timings = {}
     report = {"seconds": timings}
     cwd = case / mode
@@ -138,14 +160,13 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
         if writes:
             raise RuntimeError(f"Compilation changed fixture files: {sorted(map(str, writes))}")
 
-        runtime_failure = "Değerleme hatası:".encode() in expected.stderr
-        must_reject = expected.returncode != 0 and not runtime_failure
+        must_reject = reference.process.returncode != 0 and not reference.runtime_failure
         if must_reject:
             if process.returncode == 0:
                 raise RuntimeError("Compiler accepted a program expected to fail at compile time")
             if emitted.exists():
                 raise RuntimeError("Compiler wrote an output file after rejecting the fixture")
-            compare_output(process, cwd, expected, interpreted)
+            compare_output(process, cwd, reference.process, reference.directory)
             return report | {"status": "rejected"}
 
         if process.returncode:
@@ -186,8 +207,9 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
             if name not in {"KIP_CACHE_DIR", "KIPC_CACHE_DIR", "KIPC_RUNTIME", "KIPC_RUSTC", "RUST_PATH"}
         } | {"PATH": ""}
         actual = execute([artifact, *argv], cwd, native_env, stdin, timings=timings, phase="run")
-        compare_output(actual, cwd, expected, interpreted)
+        compare_output(actual, cwd, reference.process, reference.directory)
         actual_effects = file_effects(cwd, before)
+        effects = reference.effects
         if actual_effects != effects:
             changed = sorted(
                 str(path) for path in actual_effects.keys() | effects.keys()
@@ -195,7 +217,7 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
                 or actual_effects.get(path) != effects.get(path)
             )
             raise RuntimeError(f"Runtime file effects differ for {changed}")
-        status = "runtime-failure" if runtime_failure else "ran"
+        status = "runtime-failure" if reference.runtime_failure else "ran"
         return report | {"status": status}
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         return report | {
@@ -235,12 +257,29 @@ def verify(fixture, args, modes, environment, scratch):
         if expected_error and expected_error not in (expected.stdout + expected.stderr):
             raise RuntimeError(f"Interpreter diagnostic mismatch: {expected.stderr!r}")
         effects = file_effects(interpreted, before)
+
+        runtime_failure = False
+        output_path = fixture.with_suffix(".out")
+        if expected.returncode:
+            runtime_failure = passes_build(args, case, path, environment)
+        elif output_path.is_file():
+            golden = output_path.read_bytes()
+            actual = expected
+            if not args_path.is_file():
+                # Cargo's golden tests run these in --test, which prints definitions.
+                checked = case / "checked"
+                with_fixtures(args.root, checked, path.parent.name)
+                actual = execute([args.interpreter, "--test", path], checked, environment, stdin)
+            if actual.returncode:
+                raise RuntimeError(f"Interpreter golden run returned {actual.returncode}: {actual.stderr!r}")
+            if golden_lines(actual.stdout) != golden_lines(golden):
+                raise RuntimeError(f"Interpreter stdout differs from fixture: {actual.stdout!r} != {golden!r}")
+
+        reference = InterpreterResult(expected, interpreted, effects, runtime_failure)
         return {
             "interpreter_seconds": timings["run"],
             "modes": {
-                mode: verify_native(
-                    mode, args, case, path, environment, stdin, argv, expected, interpreted, effects
-                )
+                mode: verify_native(mode, args, case, path, environment, stdin, argv, reference)
                 for mode in modes
             },
         }
@@ -282,9 +321,13 @@ def main():
             parser.error(f"cannot run rustc: {requested}")
         args.rustc = Path(rustc).absolute()
     groups = ("succeed", "fail") if args.group == "both" else (args.group,)
-    fixtures = [
-        fixture for group in groups for fixture in sorted((args.root / "tests" / group).glob("*.kip"))
-    ]
+    fixtures = []
+    for group in groups:
+        directory = args.root / "tests" / group
+        selected = sorted(directory.glob("*.kip"))
+        if not selected:
+            parser.error(f"no Kip fixtures found in {directory}")
+        fixtures.extend(selected)
     counts = {mode: {"ran": 0, "rejected": 0, "runtime-failure": 0, "failed": 0} for mode in modes}
     results = {}
     start = time.perf_counter()

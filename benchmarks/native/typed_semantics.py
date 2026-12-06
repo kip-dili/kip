@@ -12,7 +12,10 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from workloads import ROOT
-from verify import compiler_command, execute, file_effects, snapshot, verify_native, with_fixtures
+from verify import (
+    InterpreterResult, compiler_command, execute, file_effects, passes_build, snapshot,
+    verify_native, with_fixtures,
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,27 @@ def cases():
 """,
         "önce\n".encode(),
         "Değerleme hatası: işaretidir tanımlı değil.".encode(),
+    )
+    yield Case(
+        "runtime-overload-miss",
+        """\
+(bu tam-sayının) (sahte-metin dizgesi), bu.
+(bu dizgenin) (özel-işaret tam-sayısı), 42.
+"önce"yi yaz.
+((1'in sahte-metninin) özel-işaretini) yaz.
+""",
+        "önce\n".encode(),
+        "Eşleşen fonksiyon bulunamadı".encode(),
+    )
+    yield Case(
+        "runtime-invalid-primitive-shape",
+        """\
+(bu karakterle) (şu karakterin) (fark karakteri), yerleşiktir.
+"önce"yi yaz.
+('a'yla 'b'nin farkını) yaz.
+""",
+        "önce\n".encode(),
+        "Yerleşik işlem uygulanamadı".encode(),
     )
     # An empty list has no runtime element to distinguish overloads.
     yield Case(
@@ -403,10 +427,12 @@ def check(case, args, scratch, environment):
     if not args.compiler:
         return
     compiler_args = argparse.Namespace(**vars(args), compiler_flag=flags)
-    result = verify_native(
-        "rust", compiler_args, work, case.entry, environment, b"", case.argv, expected, interpreted,
+    reference = InterpreterResult(
+        expected, interpreted,
         file_effects(interpreted, before),
+        bool(expected.returncode) and passes_build(args, work, case.entry, environment, flags),
     )
+    result = verify_native("rust", compiler_args, work, case.entry, environment, b"", case.argv, reference)
     if result["status"] == "failed":
         raise RuntimeError(f"{result['phase']}: {result['message']}")
 
