@@ -391,7 +391,10 @@ See `playground/README.md` for prerequisites, toolchain setup, and build steps.
 
 ## Bytecode Cache
 
-Kip stores a cached, type-checked version of each `.kip` file in a sibling `.iz` file. When you run a file again, Kip will reuse the `.iz` cache if both the source and its loaded dependencies are unchanged.
+`kip --build` type-checks a `.kip` module and caches its parsed statements in a
+sibling `.iz` file. Kip reuses the cache when the source, dependency contents,
+and resolved import paths all match. Explicit source files with other
+extensions are type-checked without a sidecar.
 
 If you want to force a fresh parse and type-check, delete the `.iz` file next to the source.
 
