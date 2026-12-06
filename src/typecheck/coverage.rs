@@ -2,7 +2,7 @@ use crate::ast::Annotation;
 
 use super::*;
 
-impl Inference<'_> {
+impl<const TRACE: bool> Inference<'_, '_, TRACE> {
     pub(super) fn check_coverage(
         &mut self,
         subject: &Term,

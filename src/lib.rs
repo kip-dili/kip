@@ -5,6 +5,7 @@ pub mod ast;
 mod cache;
 mod case_order;
 pub mod cli;
+mod cli_check;
 mod cli_debug;
 pub mod codegen;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

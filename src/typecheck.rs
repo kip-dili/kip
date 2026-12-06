@@ -190,6 +190,54 @@ pub(crate) enum CallTarget {
     },
 }
 
+pub(crate) struct OverloadFailure {
+    pub name: Identifier,
+    pub span: Span,
+    pub arguments: Vec<(Span, Case)>,
+    pub candidates: Vec<RejectedCandidate>,
+}
+
+pub(crate) struct RejectedCandidate {
+    pub name: Identifier,
+    pub unit: Option<usize>,
+    pub declaration: Span,
+    pub cases: Vec<Case>,
+    pub signature: Term,
+    pub order: Option<Vec<Option<usize>>>,
+    pub reason: Rejection,
+}
+
+impl RejectedCandidate {
+    fn new(
+        name: &Identifier,
+        signature: &Signature,
+        order: Option<Vec<Option<usize>>>,
+        reason: Rejection,
+    ) -> Self {
+        Self {
+            name: name.clone(),
+            unit: signature.unit,
+            declaration: signature.declaration,
+            cases: signature.cases.clone(),
+            signature: signature.ty.clone(),
+            order,
+            reason,
+        }
+    }
+}
+
+pub(crate) enum Rejection {
+    Arity,
+    Cases,
+    AmbiguousAccusative,
+    EffectfulInfinitive,
+    PureContext,
+    Type {
+        argument: Option<usize>,
+        error: Box<TypeError>,
+    },
+}
+
 impl Checker {
     pub(crate) fn predeclare_unit(&mut self, unit: Option<usize>, statement: &Statement) {
         self.unit = unit;
@@ -207,6 +255,18 @@ impl Checker {
         self.unit = None;
         result
     }
+
+    pub(crate) fn trace_failed_unit(
+        &mut self,
+        unit: Option<usize>,
+        statement: &Statement,
+        failures: &mut Vec<OverloadFailure>,
+    ) {
+        self.unit = unit;
+        let _ = self.check_inner::<true>(statement, Some(failures));
+        self.unit = None;
+    }
+
     pub fn headers(&self, name: &Identifier) -> &[FunctionHeader] {
         self.headers.get(name).map_or(&[], Vec::as_slice)
     }
@@ -268,6 +328,14 @@ impl Checker {
     }
 
     pub fn check(&mut self, statement: &Statement) -> Result<Checked> {
+        self.check_inner::<false>(statement, None)
+    }
+
+    fn check_inner<const TRACE: bool>(
+        &mut self,
+        statement: &Statement,
+        failures: Option<&mut Vec<OverloadFailure>>,
+    ) -> Result<Checked> {
         let mut checked = Checked::default();
         match statement {
             Statement::Import { .. } => (),
@@ -375,7 +443,7 @@ impl Checker {
                 );
             }
             Statement::Value { name, ty, value } => {
-                let mut inference = Inference::new(self);
+                let mut inference = Inference::<TRACE>::new(self, failures);
                 let inferred = inference.infer(value, &Locals::new(), None, false)?;
                 if let Some(ty) = ty {
                     let expected = inference.solver.declaration(ty, &mut HashMap::new(), true);
@@ -405,8 +473,13 @@ impl Checker {
                 }
                 let old = self.signatures.get(&name.identifier).cloned();
                 self.predeclare(statement);
-                let result_check =
-                    self.check_body(parameters, result.as_ref(), clauses, *infinitive);
+                let result_check = self.check_body::<TRACE>(
+                    parameters,
+                    result.as_ref(),
+                    clauses,
+                    *infinitive,
+                    failures,
+                );
                 let (result_check, inferred) = match result_check {
                     Ok(value) => value,
                     Err(error) => {
@@ -438,25 +511,36 @@ impl Checker {
                     .or_else(|| inferred.as_ref().map(Term::surface_type));
                 self.record_header(&name.identifier, parameters, return_type, *infinitive);
             }
-            Statement::Expression(expression) => checked = self.expression(expression)?,
+            Statement::Expression(expression) => {
+                checked = self.check_expression::<TRACE>(expression, failures)?;
+            }
         }
         Ok(checked)
     }
 
     pub fn expression(&self, expression: &Expression) -> Result<Checked> {
-        let mut inference = Inference::new(self);
+        self.check_expression::<false>(expression, None)
+    }
+
+    fn check_expression<const TRACE: bool>(
+        &self,
+        expression: &Expression,
+        failures: Option<&mut Vec<OverloadFailure>>,
+    ) -> Result<Checked> {
+        let mut inference = Inference::<TRACE>::new(self, failures);
         let ty = inference.infer(expression, &Locals::new(), None, true)?;
         Ok(inference.finish(Some(&ty)))
     }
 
-    fn check_body(
+    fn check_body<const TRACE: bool>(
         &self,
         parameters: &[Parameter],
         result: Option<&Type>,
         clauses: &[Clause],
         effects: bool,
+        failures: Option<&mut Vec<OverloadFailure>>,
     ) -> Result<(Checked, Option<Term>)> {
-        let mut inference = Inference::new(self);
+        let mut inference = Inference::<TRACE>::new(self, failures);
         let mut variables = HashMap::new();
         inference.verb_functions.extend(parameters.iter().filter_map(|parameter| {
             matches!(&parameter.ty.kind, TypeKind::Function(domain, _) if domain.annotation.case != Case::Genitive)
@@ -521,22 +605,24 @@ impl Checker {
     }
 }
 
-struct Inference<'a> {
+struct Inference<'a, 'trace, const TRACE: bool> {
     checker: &'a Checker,
     solver: Solver,
     references: Vec<Reference>,
     calls: Vec<ResolvedCall>,
     verb_functions: HashSet<Identifier>,
+    failures: Option<&'trace mut Vec<OverloadFailure>>,
 }
 
-impl<'a> Inference<'a> {
-    fn new(checker: &'a Checker) -> Self {
+impl<'a, 'trace, const TRACE: bool> Inference<'a, 'trace, TRACE> {
+    fn new(checker: &'a Checker, failures: Option<&'trace mut Vec<OverloadFailure>>) -> Self {
         Self {
             checker,
             solver: Solver::default(),
             references: Vec::new(),
             calls: Vec::new(),
             verb_functions: HashSet::new(),
+            failures,
         }
     }
 
@@ -656,6 +742,9 @@ impl<'a> Inference<'a> {
                 && !matches!(result.as_ref(), Term::Named(name, _) if name.name.as_ref() == "doğruluk")
                 && copula_root(&identifier.name).is_none()
             {
+                if TRACE && !arguments.is_empty() {
+                    self.record_failure(identifier, span, arguments, Vec::new());
+                }
                 return Err(error(span, TypeErrorKind::NoOverload(name.clone())));
             }
             let result = self.apply_type(ty.clone(), arguments, locals, effects)?;
@@ -689,6 +778,9 @@ impl<'a> Inference<'a> {
             }
         }
         if options.is_empty() {
+            if TRACE && !arguments.is_empty() {
+                self.record_failure(identifier, span, arguments, Vec::new());
+            }
             let candidate = if let ExpressionKind::Reference { candidates, .. } = &expression.kind {
                 candidates
                     .iter()
@@ -711,6 +803,12 @@ impl<'a> Inference<'a> {
         }
         let mut last_error: Option<Box<TypeError>> = None;
         let mut pure_effect = false;
+        let mut rejections = Vec::new();
+        let trace_start = if TRACE {
+            self.failures.as_ref().map_or(0, |failures| failures.len())
+        } else {
+            0
+        };
         // The stable sort keeps name lookup priority within each arity group.
         options.sort_by_key(|(_, signature)| signature.cases.len() != arguments.len());
         let first = options[0];
@@ -726,6 +824,14 @@ impl<'a> Inference<'a> {
             .collect::<Vec<_>>();
         for (name, signature) in options {
             if signature.cases.len() < arguments.len() {
+                if TRACE {
+                    rejections.push(RejectedCandidate::new(
+                        name,
+                        signature,
+                        None,
+                        Rejection::Arity,
+                    ));
+                }
                 continue;
             }
             let preferred = if signature.constructor && signature.cases.len() == arguments.len() {
@@ -745,6 +851,14 @@ impl<'a> Inference<'a> {
             .then(|| (0..arguments.len()).map(Some).collect::<Vec<_>>());
             let fallback =
                 positionally_matched.filter(|mapping| preferred.as_ref() != Some(mapping));
+            if TRACE && preferred.is_none() && fallback.is_none() {
+                rejections.push(RejectedCandidate::new(
+                    name,
+                    signature,
+                    None,
+                    Rejection::Cases,
+                ));
+            }
             for mapping in preferred.into_iter().chain(fallback) {
                 let ambiguous_accusative =
                     mapping
@@ -777,6 +891,14 @@ impl<'a> Inference<'a> {
                                 })
                         });
                 if ambiguous_accusative {
+                    if TRACE {
+                        rejections.push(RejectedCandidate::new(
+                            name,
+                            signature,
+                            Some(mapping),
+                            Rejection::AmbiguousAccusative,
+                        ));
+                    }
                     continue;
                 }
                 let direct = arguments.len() == signature.cases.len()
@@ -788,12 +910,28 @@ impl<'a> Inference<'a> {
                         .any(|ending| identifier.name.ends_with(ending))
                 {
                     pure_effect = true;
+                    if TRACE {
+                        rejections.push(RejectedCandidate::new(
+                            name,
+                            signature,
+                            Some(mapping),
+                            Rejection::EffectfulInfinitive,
+                        ));
+                    }
                     continue;
                 }
                 let checkpoint = self.solver.checkpoint();
                 let saved = self.references.len();
                 let saved_calls = self.calls.len();
-                let choice = self.apply_signature(signature, arguments, &mapping, locals, expected);
+                let mut rejected_argument = None;
+                let choice = self.apply_signature(
+                    signature,
+                    arguments,
+                    &mapping,
+                    locals,
+                    expected,
+                    &mut rejected_argument,
+                );
                 match choice {
                     Ok(ty) if !direct || effects || !signature.effect => {
                         self.record(name, &ty, span);
@@ -805,10 +943,35 @@ impl<'a> Inference<'a> {
                                 order: mapping,
                             });
                         }
+                        if TRACE && let Some(failures) = &mut self.failures {
+                            // A selected overload makes nested failures from discarded trials irrelevant.
+                            failures.truncate(trace_start);
+                        }
                         return Ok(ty);
                     }
-                    Ok(_) => pure_effect = true,
+                    Ok(_) => {
+                        pure_effect = true;
+                        if TRACE {
+                            rejections.push(RejectedCandidate::new(
+                                name,
+                                signature,
+                                Some(mapping),
+                                Rejection::PureContext,
+                            ));
+                        }
+                    }
                     Err(error) => {
+                        if TRACE {
+                            rejections.push(RejectedCandidate::new(
+                                name,
+                                signature,
+                                Some(mapping),
+                                Rejection::Type {
+                                    argument: rejected_argument,
+                                    error: error.clone(),
+                                },
+                            ));
+                        }
                         if last_error.as_ref().is_none_or(|previous| {
                             diagnostic_rank(&error.kind) > diagnostic_rank(&previous.kind)
                         }) {
@@ -820,6 +983,9 @@ impl<'a> Inference<'a> {
                 self.references.truncate(saved);
                 self.calls.truncate(saved_calls);
             }
+        }
+        if TRACE {
+            self.record_failure(identifier, span, arguments, rejections);
         }
         if pure_effect {
             return Err(error(span, TypeErrorKind::PureEffect));
@@ -839,10 +1005,19 @@ impl<'a> Inference<'a> {
             let checkpoint = self.solver.checkpoint();
             let saved = self.references.len();
             let saved_calls = self.calls.len();
+            let saved_failures = if TRACE {
+                self.failures.as_ref().map_or(0, |failures| failures.len())
+            } else {
+                0
+            };
             let result = self.infer(argument, locals, None, false);
             self.solver.rollback(checkpoint);
             self.references.truncate(saved);
             self.calls.truncate(saved_calls);
+            if TRACE && let Some(failures) = &mut self.failures {
+                // This probe chooses the diagnostic, while the preceding trials reject the overload.
+                failures.truncate(saved_failures);
+            }
             if let Err(error) = result
                 && matches!(
                     error.kind,
@@ -867,6 +1042,7 @@ impl<'a> Inference<'a> {
         mapping: &[Option<usize>],
         locals: &Locals,
         expected: Option<&Term>,
+        rejected_argument: &mut Option<usize>,
     ) -> Result<Term> {
         let mut result = self.solver.instantiate(&signature.ty);
         let mut remaining = Vec::new();
@@ -896,7 +1072,14 @@ impl<'a> Inference<'a> {
             _ => 2,
         });
         for (argument, domain) in constrained {
-            self.infer(argument, locals, Some(&domain), false)?;
+            if let Err(error) = self.infer(argument, locals, Some(&domain), false) {
+                if TRACE {
+                    *rejected_argument = arguments
+                        .iter()
+                        .position(|source| std::ptr::eq(source, argument));
+                }
+                return Err(error);
+            }
         }
         let result = remaining
             .into_iter()
@@ -1015,6 +1198,26 @@ impl<'a> Inference<'a> {
             ty: ty.clone(),
             span,
         });
+    }
+
+    fn record_failure(
+        &mut self,
+        name: &Identifier,
+        span: Span,
+        arguments: &[Expression],
+        candidates: Vec<RejectedCandidate>,
+    ) {
+        if let Some(failures) = &mut self.failures {
+            failures.push(OverloadFailure {
+                name: name.clone(),
+                span,
+                arguments: arguments
+                    .iter()
+                    .map(|argument| (argument.annotation.span, argument.annotation.case))
+                    .collect(),
+                candidates,
+            });
+        }
     }
 
     fn record_call(

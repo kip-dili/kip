@@ -45,6 +45,10 @@ pub fn main(playground: bool) -> ExitCode {
                 arguments.next();
                 return crate::formatter::main(arguments);
             }
+            Some("check") => {
+                arguments.next();
+                return crate::cli_check::main(arguments);
+            }
             _ => (),
         }
     }
@@ -182,6 +186,7 @@ fn options(
                 if !playground {
                     println!("  kip compile [OPTIONS] FILE");
                     println!("  kip fmt [--check] [FILE...]");
+                    println!("  kip check [--json] [OPTIONS] FILE");
                 }
                 return Ok(None);
             }

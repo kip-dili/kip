@@ -226,6 +226,22 @@ The command and language server use the same fixed style. The formatter
 normalizes spacing and indentation while preserving line grouping, comments,
 literal spellings, and case-marked identifiers.
 
+### Checking a Program
+
+`kip check` parses and type-checks a file and its imports without evaluating
+the program. Use `--json` to read the result from a script or an editor.
+
+```bash
+kip check --json examples/haller.kip
+```
+
+The version 1 report has `ok`, `diagnostics`, and `calls` fields. Resolved
+calls identify the selected declaration and how supplied arguments map to
+its parameters. Diagnostics include a stable code and any overload
+rejections observed while checking. Source ranges use zero-based lines,
+UTF-16 columns, and byte offsets. The command exits with status 1 when
+source checking fails.
+
 ### Native Compiler
 
 `kip compile` compiles Kip source to an x86-64 Linux executable. It loads the

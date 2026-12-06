@@ -17,7 +17,7 @@ use crate::render::Renderer;
 use crate::runtime::{EvalError, Runtime, Value};
 pub use crate::source::Language;
 use crate::source::{Span, display_location};
-use crate::typecheck::{Checked, Checker, TypeError, TypeErrorKind};
+use crate::typecheck::{Checked, Checker, OverloadFailure, TypeError, TypeErrorKind};
 
 const LIBRARY: &[(&str, &str)] = &[
     ("giriş.kip", include_str!("../lib/giriş.kip")),
@@ -60,6 +60,7 @@ pub enum ErrorKind {
     Type(Box<TypeError>),
     Evaluate(Box<EvalError>),
     ModuleMissing(PathBuf),
+    ImportMissing { relative: PathBuf, span: Span },
 }
 
 impl Error {
@@ -80,7 +81,8 @@ impl Error {
                         ErrorKind::Evaluate(eval) => {
                             return f.write_str(&eval.english());
                         }
-                        ErrorKind::ModuleMissing(relative) => {
+                        ErrorKind::ModuleMissing(relative)
+                        | ErrorKind::ImportMissing { relative, .. } => {
                             return write!(f, "Module not found: {}", relative.display());
                         }
                         _ => (),
@@ -97,7 +99,16 @@ impl Error {
             ErrorKind::Parse(error) => Some(error.span),
             ErrorKind::Type(error) => Some(error.span),
             ErrorKind::Evaluate(error) => Some(error.span),
-            ErrorKind::Io(_) | ErrorKind::ModuleMissing(_) => None,
+            ErrorKind::Io(_) | ErrorKind::ModuleMissing(_) | ErrorKind::ImportMissing { .. } => {
+                None
+            }
+        }
+    }
+
+    pub(crate) fn check_span(&self) -> Option<Span> {
+        match self.kind {
+            ErrorKind::ImportMissing { span, .. } => Some(span),
+            _ => self.span(),
         }
     }
 
@@ -124,7 +135,9 @@ impl fmt::Display for Error {
                 Ok(())
             }
             ErrorKind::Evaluate(error) => error.fmt(f),
-            ErrorKind::ModuleMissing(relative) => write!(f, "{} bulunamadı.", relative.display()),
+            ErrorKind::ModuleMissing(relative) | ErrorKind::ImportMissing { relative, .. } => {
+                write!(f, "{} bulunamadı.", relative.display())
+            }
         }
     }
 }
@@ -142,6 +155,12 @@ pub struct SourceStatement {
 pub(crate) struct SourceIssue {
     pub error: Error,
     pub import_span: Option<Span>,
+}
+
+pub(crate) struct CheckReport {
+    pub checked: Vec<Checked>,
+    pub overload_failures: Vec<OverloadFailure>,
+    pub error: Option<Error>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -473,10 +492,15 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                 relative.push(segment.as_ref());
             }
             relative.push(format!("{}.kip", module.identifier));
-            let imported = self.resolve_module(path, &relative).ok_or_else(|| Error {
-                path: path.as_ref().clone(),
-                kind: ErrorKind::ModuleMissing(relative),
-                source: None,
+            let imported = self.resolve_module(path, &relative).ok_or_else(|| {
+                source_error(
+                    path,
+                    source,
+                    ErrorKind::ImportMissing {
+                        relative,
+                        span: module.annotation.span,
+                    },
+                )
             })?;
             self.load_file(&imported, false, units)?;
         } else {
@@ -528,7 +552,7 @@ impl<I: BufRead, O: Write> Engine<I, O> {
     }
 
     pub fn check_statements(&mut self, statements: &[SourceStatement]) -> Result<(), Error> {
-        self.check_group(statements, None, |_| {})
+        self.check_group(statements, None, |_| {}, None)
     }
 
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -538,8 +562,30 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         offset: usize,
     ) -> Result<Vec<Checked>, Error> {
         let mut checked = Vec::with_capacity(statements.len());
-        self.check_group(statements, Some(offset), |unit| checked.push(unit))?;
+        self.check_group(statements, Some(offset), |unit| checked.push(unit), None)?;
         Ok(checked)
+    }
+
+    pub(crate) fn check_with_report(
+        &mut self,
+        statements: &[SourceStatement],
+        offset: usize,
+    ) -> CheckReport {
+        let mut checked = Vec::with_capacity(statements.len());
+        let mut overload_failures = Vec::new();
+        let error = self
+            .check_group(
+                statements,
+                Some(offset),
+                |unit| checked.push(unit),
+                Some(&mut overload_failures),
+            )
+            .err();
+        CheckReport {
+            checked,
+            overload_failures,
+            error,
+        }
     }
 
     fn check_group(
@@ -547,15 +593,21 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         statements: &[SourceStatement],
         offset: Option<usize>,
         mut on_checked: impl FnMut(Checked),
+        mut overload_failures: Option<&mut Vec<OverloadFailure>>,
     ) -> Result<(), Error> {
         let mut next = self.checker.clone();
         for (index, unit) in statements.iter().enumerate() {
             next.predeclare_unit(offset.map(|offset| offset + index), &unit.statement);
         }
         for (index, unit) in statements.iter().enumerate() {
+            let unit_id = offset.map(|offset| offset + index);
             let checked = next
-                .check_unit(offset.map(|offset| offset + index), &unit.statement)
+                .check_unit(unit_id, &unit.statement)
                 .map_err(|mut error| {
+                    if let Some(failures) = overload_failures.as_deref_mut() {
+                        // A failed check leaves the predeclared scope intact.
+                        next.trace_failed_unit(unit_id, &unit.statement, failures);
+                    }
                     match &mut error.kind {
                         TypeErrorKind::NoConstructor(name) => {
                             *name = self.names.normalize_possessive(name)
