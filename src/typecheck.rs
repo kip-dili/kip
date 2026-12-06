@@ -189,23 +189,23 @@ pub(crate) enum CallTarget {
     },
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Checker {
-    pub(crate) fn predeclare_unit(&mut self, unit: usize, statement: &Statement) {
-        self.unit = Some(unit);
+    pub(crate) fn predeclare_unit(&mut self, unit: Option<usize>, statement: &Statement) {
+        self.unit = unit;
         self.predeclare(statement);
         self.unit = None;
     }
 
-    pub(crate) fn check_unit(&mut self, unit: usize, statement: &Statement) -> Result<Checked> {
-        self.unit = Some(unit);
+    pub(crate) fn check_unit(
+        &mut self,
+        unit: Option<usize>,
+        statement: &Statement,
+    ) -> Result<Checked> {
+        self.unit = unit;
         let result = self.check(statement);
         self.unit = None;
         result
     }
-}
-
-impl Checker {
     pub fn headers(&self, name: &Identifier) -> &[FunctionHeader] {
         self.headers.get(name).map_or(&[], Vec::as_slice)
     }
@@ -510,9 +510,8 @@ impl Checker {
     fn insert_signature(&mut self, name: &Identifier, signature: Signature) {
         let existing = self.signatures.entry(name.clone()).or_default();
         if let Some(index) = existing.iter().position(|previous| {
-            previous.unit == signature.unit
-                && previous.declaration == signature.declaration
-                && previous.cases == signature.cases
+            // Recording call targets must not change overload replacement.
+            previous.declaration == signature.declaration && previous.cases == signature.cases
         }) {
             existing[index] = signature;
         } else {

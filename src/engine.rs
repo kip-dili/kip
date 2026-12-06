@@ -455,31 +455,54 @@ impl<I: BufRead, O: Write> Engine<I, O> {
     }
 
     pub fn check_statements(&mut self, statements: &[SourceStatement]) -> Result<(), Error> {
+        self.check_group(statements, None, |_| {})
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    pub(crate) fn check_with_calls(
+        &mut self,
+        statements: &[SourceStatement],
+        offset: usize,
+    ) -> Result<Vec<Checked>, Error> {
+        let mut checked = Vec::with_capacity(statements.len());
+        self.check_group(statements, Some(offset), |unit| checked.push(unit))?;
+        Ok(checked)
+    }
+
+    fn check_group(
+        &mut self,
+        statements: &[SourceStatement],
+        offset: Option<usize>,
+        mut on_checked: impl FnMut(Checked),
+    ) -> Result<(), Error> {
         let mut next = self.checker.clone();
-        for unit in statements {
-            next.predeclare(&unit.statement);
+        for (index, unit) in statements.iter().enumerate() {
+            next.predeclare_unit(offset.map(|offset| offset + index), &unit.statement);
         }
-        for unit in statements {
-            next.check(&unit.statement).map_err(|mut error| {
-                match &mut error.kind {
-                    TypeErrorKind::NoConstructor(name) => {
-                        *name = self.names.normalize_possessive(name)
-                    }
-                    TypeErrorKind::NoOverload(name) => {
-                        if let Some(stem) = name.name.strip_suffix("ne") {
-                            if !stem.is_empty() {
-                                *name = name.with_name(format!("{stem}'n"));
-                            }
-                        } else {
-                            let inflected = Renderer::new(&mut self.names)
-                                .inflect_name(name, crate::ast::Case::Genitive);
-                            *name = crate::ast::Identifier::simple(inflected);
+        for (index, unit) in statements.iter().enumerate() {
+            let checked = next
+                .check_unit(offset.map(|offset| offset + index), &unit.statement)
+                .map_err(|mut error| {
+                    match &mut error.kind {
+                        TypeErrorKind::NoConstructor(name) => {
+                            *name = self.names.normalize_possessive(name)
                         }
+                        TypeErrorKind::NoOverload(name) => {
+                            if let Some(stem) = name.name.strip_suffix("ne") {
+                                if !stem.is_empty() {
+                                    *name = name.with_name(format!("{stem}'n"));
+                                }
+                            } else {
+                                let inflected = Renderer::new(&mut self.names)
+                                    .inflect_name(name, crate::ast::Case::Genitive);
+                                *name = crate::ast::Identifier::simple(inflected);
+                            }
+                        }
+                        _ => (),
                     }
-                    _ => (),
-                }
-                source_error(&unit.path, &unit.source, ErrorKind::Type(error))
-            })?;
+                    source_error(&unit.path, &unit.source, ErrorKind::Type(error))
+                })?;
+            on_checked(checked);
         }
         self.checker = next;
         Ok(())

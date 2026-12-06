@@ -123,13 +123,13 @@ fn compile(options: &Options) -> Result<()> {
     let prelude = if options.no_prelude {
         Vec::new()
     } else {
-        let prelude = engine.prepare_prelude()?;
-        engine.check_statements(&prelude)?;
-        prelude
+        engine.prepare_prelude()?
     };
+    let mut checked = engine.check_with_calls(&prelude, 0)?;
     let input = engine.prepare_file(&options.input)?;
-    engine.check_statements(&input)?;
-    let rust = standalone::program_rust(&prelude, &input, &options.input, options.language)?;
+    checked.extend(engine.check_with_calls(&input, prelude.len())?);
+    let rust =
+        standalone::program_rust(&prelude, &input, &checked, &options.input, options.language)?;
     if options.format == Format::Rust && options.output.is_none() {
         io::stdout().lock().write_all(rust.as_bytes())?;
         return Ok(());

@@ -17,8 +17,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::ast::Literal;
-use crate::engine::{Language, SourceStatement};
-use crate::typecheck::{Checked, Checker};
+use crate::engine::Language;
 
 use super::Result;
 
@@ -44,20 +43,6 @@ fn program_header(entry: &Path, language: Language) -> String {
     .unwrap();
     output.push_str(include_str!("standalone/diagnostics.rs"));
     output
-}
-
-fn elaborate(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<Vec<Checked>> {
-    let mut checker = Checker::default();
-    let mut checked = Vec::with_capacity(prelude.len() + input.len());
-    for (offset, group) in [(0, prelude), (prelude.len(), input)] {
-        for (index, unit) in group.iter().enumerate() {
-            checker.predeclare_unit(offset + index, &unit.statement);
-        }
-        for (index, unit) in group.iter().enumerate() {
-            checked.push(checker.check_unit(offset + index, &unit.statement)?);
-        }
-    }
-    Ok(checked)
 }
 
 fn literal(literal: &Literal) -> String {

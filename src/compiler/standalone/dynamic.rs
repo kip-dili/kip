@@ -50,13 +50,14 @@ enum PlannedLookup {
 pub(in crate::compiler) fn rust(
     prelude: &[SourceStatement],
     input: &[SourceStatement],
+    checked: &[crate::typecheck::Checked],
     entry: &Path,
     language: Language,
 ) -> Result<String> {
+    debug_assert_eq!(prelude.len() + input.len(), checked.len());
     let units: Vec<_> = prelude.iter().chain(input).collect();
-    let (scalars, scalar_units, scalar_predicates) = super::elaborate(prelude, input)
-        .map(|checked| super::scalar_codegen::generate(&units, &checked))
-        .unwrap_or_default();
+    let (scalars, scalar_units, scalar_predicates) =
+        super::scalar_codegen::generate(&units, checked);
     let last_declaration = units
         .iter()
         .rposition(|unit| {
