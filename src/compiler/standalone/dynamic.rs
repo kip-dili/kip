@@ -23,6 +23,7 @@ use super::dynamic_primitives::{self, Constructors};
 use super::dynamic_values::{self, Layouts};
 use super::list_regions::ListRegions;
 use super::membership::Regions as MembershipRegions;
+use super::scalar_codegen::Scalars;
 use super::static_calls::{StaticCalls, inline_argument_variant};
 
 type Locals = HashMap<Identifier, Local>;
@@ -56,8 +57,7 @@ pub(in crate::compiler) fn rust(
 ) -> Result<String> {
     debug_assert_eq!(prelude.len() + input.len(), checked.len());
     let units: Vec<_> = prelude.iter().chain(input).collect();
-    let (scalars, scalar_units, scalar_predicates) =
-        super::scalar_codegen::generate(&units, checked);
+    let scalars = Scalars::generate(&units, checked);
     let last_declaration = units
         .iter()
         .rposition(|unit| {
@@ -83,7 +83,7 @@ pub(in crate::compiler) fn rust(
     let catalog = Catalog::new(&units);
     let layouts = Layouts::collect(&units);
     let membership = MembershipRegions::analyze(&units, &catalog, &layouts);
-    let list_regions = ListRegions::analyze(&units, &catalog, &layouts, &scalar_predicates);
+    let list_regions = ListRegions::analyze(&units, &catalog, &layouts, scalars.predicates());
     let mut compiler = Compiler {
         units: &units,
         catalog,
@@ -93,9 +93,8 @@ pub(in crate::compiler) fn rust(
         lookup: LookupTable::default(),
         static_calls: StaticCalls::default(),
         callable_families: BTreeSet::new(),
-        scalar_units,
-        scalar_predicates,
-        scalar_used: false,
+        scalars: &scalars,
+        scalar_entries: BTreeSet::new(),
         last_declaration,
         last_early_call,
         local: 0,
@@ -109,10 +108,8 @@ pub(in crate::compiler) fn rust(
     source.push_str(include_str!("dynamic_support.rs"));
     compiler.layouts.emit(&mut source);
     let main = compiler.entry(&mut source);
-    compiler.definitions(&mut source)?;
-    if compiler.scalar_used {
-        source.push_str(&scalars);
-    }
+    let scalar_predicates = compiler.definitions(&mut source)?;
+    scalars.emit(&mut source, &compiler.scalar_entries, &scalar_predicates);
     compiler.lookup.emit(&mut source);
     source.push_str(&main);
     Ok(source)
@@ -127,9 +124,8 @@ struct Compiler<'a> {
     lookup: LookupTable,
     static_calls: StaticCalls,
     callable_families: BTreeSet<usize>,
-    scalar_units: BTreeSet<usize>,
-    scalar_predicates: BTreeSet<usize>,
-    scalar_used: bool,
+    scalars: &'a Scalars,
+    scalar_entries: BTreeSet<usize>,
     last_declaration: usize,
     last_early_call: Option<usize>,
     local: usize,
@@ -196,7 +192,7 @@ impl Compiler<'_> {
         body
     }
 
-    fn definitions(&mut self, output: &mut String) -> Result<()> {
+    fn definitions(&mut self, output: &mut String) -> Result<BTreeSet<usize>> {
         let mut definitions = BTreeSet::new();
         loop {
             let discovered: BTreeSet<_> =
@@ -329,19 +325,19 @@ impl Compiler<'_> {
             self.lookup.families(),
         );
         self.membership.emit(output, &definitions);
-        self.scalar_used |= self.list_regions.emit(
+        let scalar_predicates = self.list_regions.emit(
             output,
             &definitions,
             &keys,
             &scored,
-            &self.scalar_predicates,
+            self.scalars.predicates(),
         );
         if letters {
             output.push_str("const LETTER_RANGES: &[(u32, u32)] = &[\n");
             crate::runtime::emit::letter_ranges(output);
             output.push_str("];\n");
         }
-        Ok(())
+        Ok(scalar_predicates)
     }
 
     fn score_function(
@@ -396,12 +392,12 @@ impl Compiler<'_> {
         else {
             unreachable!()
         };
-        if self.scalar_units.contains(&id.unit)
+        if self.scalars.has_entry(id.unit)
             && self.last_early_call.is_none_or(|early| early < id.unit)
         {
             // A function declared after the last early call can only be
             // entered at an epoch covered by scalar certification.
-            self.scalar_used = true;
+            self.scalar_entries.insert(id.unit);
             writeln!(
                 output,
                 "fn body_{}(source_file: &std::path::Path, args: [Datum; {}], site: usize) -> Outcome {{\n\
@@ -452,8 +448,8 @@ impl Compiler<'_> {
                 "if evaluation_epoch() > {} && let [{parameters}] = &args && let Some(result) = list_region_{}({arguments}) {{ return Outcome::Return(result); }}\n",
                 self.last_declaration, id.unit,
             )
-        } else if self.scalar_units.contains(&id.unit) {
-            self.scalar_used = true;
+        } else if self.scalars.has_entry(id.unit) {
+            self.scalar_entries.insert(id.unit);
             format!(
                 "if evaluation_epoch() > {} && let Some(result) = direct_scalar::try_{}(&args) {{ return Outcome::Return(result); }}\n",
                 self.last_declaration, id.unit,

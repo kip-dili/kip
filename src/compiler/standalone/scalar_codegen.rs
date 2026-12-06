@@ -1,4 +1,4 @@
-//! Lower certified scalar bodies without the experimental whole-program emitter.
+//! Lower and emit reachable certified scalar bodies.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -12,49 +12,75 @@ use super::certify::{self, ScalarResult};
 type Locals = HashMap<Identifier, String>;
 type Calls<'a> = HashMap<usize, &'a ResolvedCall>;
 
-pub(super) fn generate(
-    units: &[&SourceStatement],
-    checked: &[Checked],
-) -> (String, BTreeSet<usize>, BTreeSet<usize>) {
-    let calls: Calls<'_> = checked
-        .iter()
-        .flat_map(|unit| &unit.calls)
-        .map(|call| (call.site, call))
-        .collect();
-    let mut bodies = BTreeMap::new();
-    let mut entries = BTreeSet::new();
-    let mut predicates = BTreeSet::new();
-    let mut source = String::from(
-        "\nmod direct_scalar {\nuse super::{Datum, Integer, primitive_support, fail_no_matching_clause};\n",
-    );
-    for (unit, kind) in certify::functions(units, checked, &calls) {
-        let Some(body) = Body::generate(units, &calls, unit, kind) else {
-            return (String::new(), BTreeSet::new(), BTreeSet::new());
-        };
-        bodies.insert(unit, body.source);
-        let Statement::Function { parameters, .. } = &units[unit].statement else {
-            unreachable!()
-        };
-        if !parameters
+#[derive(Default)]
+pub(super) struct Scalars {
+    bodies: BTreeMap<usize, Body>,
+    predicates: BTreeSet<usize>,
+}
+
+impl Scalars {
+    pub(super) fn generate(units: &[&SourceStatement], checked: &[Checked]) -> Self {
+        let calls: Calls<'_> = checked
             .iter()
-            .all(|p| certify::scalar_type(&p.ty) == Some(ScalarResult::Integer))
-        {
-            continue;
+            .flat_map(|unit| &unit.calls)
+            .map(|call| (call.site, call))
+            .collect();
+        let mut scalars = Self::default();
+        for (unit, kind) in certify::functions(units, checked, &calls) {
+            let Some(body) = Body::generate(units, &calls, unit, kind) else {
+                return Self::default();
+            };
+            if body.entry == Some(ScalarResult::Boolean) && body.arity == 2 {
+                scalars.predicates.insert(unit);
+            }
+            scalars.bodies.insert(unit, body);
         }
-        entry(&mut source, unit, kind, body.arity);
-        entries.insert(unit);
-        if kind == ScalarResult::Boolean && body.arity == 2 {
-            predicates.insert(unit);
+        scalars
+    }
+
+    pub(super) fn has_entry(&self, unit: usize) -> bool {
+        self.bodies
+            .get(&unit)
+            .is_some_and(|body| body.entry.is_some())
+    }
+
+    pub(super) fn predicates(&self) -> &BTreeSet<usize> {
+        &self.predicates
+    }
+
+    pub(super) fn emit(
+        &self,
+        output: &mut String,
+        entries: &BTreeSet<usize>,
+        predicates: &BTreeSet<usize>,
+    ) {
+        let mut pending = entries
+            .iter()
+            .chain(predicates)
+            .copied()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
         }
+        let mut reachable = BTreeSet::new();
+        while let Some(unit) = pending.pop() {
+            if reachable.insert(unit) {
+                pending.extend(&self.bodies[&unit].dependencies);
+            }
+        }
+
+        output.push_str(
+            "\nmod direct_scalar {\nuse super::{Datum, Integer, primitive_support, fail_no_matching_clause};\n",
+        );
+        for &unit in entries {
+            let body = &self.bodies[&unit];
+            entry(output, unit, body.entry.unwrap(), body.arity);
+        }
+        for unit in reachable {
+            output.push_str(&self.bodies[&unit].source);
+        }
+        output.push_str("}\n");
     }
-    if entries.is_empty() {
-        return (String::new(), entries, predicates);
-    }
-    for body in bodies.values() {
-        source.push_str(body);
-    }
-    source.push_str("}\n");
-    (source, entries, predicates)
 }
 
 fn entry(source: &mut String, unit: usize, kind: ScalarResult, arity: usize) {
@@ -80,6 +106,8 @@ fn entry(source: &mut String, unit: usize, kind: ScalarResult, arity: usize) {
 struct Body {
     source: String,
     arity: usize,
+    entry: Option<ScalarResult>,
+    dependencies: BTreeSet<usize>,
 }
 
 struct Emitter<'a> {
@@ -89,6 +117,7 @@ struct Emitter<'a> {
     arity: usize,
     temporary: usize,
     loops: bool,
+    dependencies: BTreeSet<usize>,
 }
 
 impl Body {
@@ -114,6 +143,7 @@ impl Body {
             arity,
             temporary: 0,
             loops: false,
+            dependencies: BTreeSet::new(),
         };
         let mut locals = Locals::new();
         let signatures = parameters
@@ -121,32 +151,41 @@ impl Body {
             .enumerate()
             .map(|(index, parameter)| {
                 let local = format!("arg{index}");
-                let kind = rust_type(certify::scalar_type(&parameter.ty)?);
+                let kind = certify::scalar_type(&parameter.ty)?;
                 locals.insert(parameter.name.identifier.clone(), local.clone());
                 Some((local, kind))
             })
             .collect::<Option<Vec<_>>>()?;
         let subject = match signatures.first()?.1 {
-            "Integer" => "arg0.clone()",
-            _ => "arg0",
+            ScalarResult::Integer => "arg0.clone()",
+            ScalarResult::Boolean => "arg0",
         };
         let body = emitter.branches(clauses, subject, &locals, true, None)?;
         let mutable = if emitter.loops { "mut " } else { "" };
         let declarations: Vec<_> = signatures
             .iter()
-            .map(|(name, kind)| format!("{mutable}{name}: {kind}"))
+            .map(|(name, kind)| format!("{mutable}{name}: {}", rust_type(*kind)))
             .collect();
         let body = if emitter.loops {
             format!("loop {{\nreturn {{\n{body}\n}};\n}}")
         } else {
             body
         };
+        let entry = signatures
+            .iter()
+            .all(|(_, kind)| *kind == ScalarResult::Integer)
+            .then_some(result);
         let result = rust_type(result);
         let source = format!(
             "pub(super) fn scalar_{unit}({}) -> {result} {{\n{body}\n}}\n",
             declarations.join(", "),
         );
-        Some(Self { source, arity })
+        Some(Self {
+            source,
+            arity,
+            entry,
+            dependencies: emitter.dependencies,
+        })
     }
 }
 
@@ -336,6 +375,7 @@ impl Emitter<'_> {
                 )
             }
             (Statement::Function { .. }, args) if unit != self.unit => {
+                self.dependencies.insert(unit);
                 format!("scalar_{unit}({})", args.join(", "))
             }
             _ => return None,

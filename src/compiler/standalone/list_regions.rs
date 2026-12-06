@@ -121,9 +121,10 @@ impl ListRegions {
         keys: &BTreeMap<DefinitionId, usize>,
         scored: &BTreeSet<DefinitionId>,
         predicate_units: &BTreeSet<usize>,
-    ) -> bool {
+    ) -> BTreeSet<usize> {
+        let mut scalar_roots = BTreeSet::new();
         if !reachable.iter().any(|id| self.0.contains_key(id)) {
-            return false;
+            return scalar_roots;
         }
         let predicates: Vec<_> = keys
             .iter()
@@ -143,6 +144,7 @@ impl ListRegions {
             .any(|id| matches!(self.0.get(id), Some(Plan::CapturedFilter { .. })));
         if stage_predicates {
             emit_predicate_selection(out, &predicates);
+            scalar_roots.extend(predicates.iter().map(|&(_, unit)| unit));
         }
         if stage_predicates || fuse_predicates {
             emit_small_integer_filter(out);
@@ -207,6 +209,7 @@ fn rebuild_certified_list<'a>(heads: impl IntoIterator<Item = &'a Datum, IntoIte
                     predicate,
                     head_first,
                 } => {
+                    scalar_roots.insert(*predicate);
                     let order = if *head_first {
                         "head, captured"
                     } else {
@@ -290,7 +293,7 @@ fn rebuild_certified_list<'a>(heads: impl IntoIterator<Item = &'a Datum, IntoIte
             }
             out.push_str("}\n");
         }
-        stage_predicates || fuse_predicates
+        scalar_roots
     }
 }
 
