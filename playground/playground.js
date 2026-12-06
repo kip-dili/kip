@@ -323,13 +323,8 @@ let activeMode = null;
 let codegenLines = [];
 let isFullscreen = false;
 let activeAction = null;
-let workerInitialized = false;
 // Optimization: ensure warmup is requested only once per worker lifecycle.
 let runtimePreloadRequested = false;
-// Runtime mode reported by worker after wasm export inspection.
-// Values:
-// - "command": start/exit process model per run
-// - "reactor": reusable `kip_run` entrypoint on a persistent instance
 
 function setRunState(isRunning) {
   runBtn.disabled = isRunning;
@@ -397,12 +392,17 @@ function updateCodegenProgress(percent, label = "") {
   }
 }
 
+function renderCodegenOutput() {
+  if (codegenOutputEl) {
+    codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
+  }
+}
+
 function terminateWorker() {
   if (activeWorker) {
     // Explicitly dropping the worker resets all worker-side caches and singleton state.
     activeWorker.terminate();
     activeWorker = null;
-    workerInitialized = false;
   }
   runtimePreloadRequested = false;
   inputSignalView = null;
@@ -420,16 +420,13 @@ function ensureWorker() {
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(String(event.message || event.error || event));
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
+        renderCodegenOutput();
       } else {
         appendTerminalLine(String(event.message || event.error || event));
       }
       setRunState(false);
       setActiveAction(null);
     });
-    workerInitialized = true;
   }
   return activeWorker;
 }
@@ -464,23 +461,10 @@ function handleWorkerMessage(event) {
       console.warn("Playground preload failed:", error ?? "unknown error");
       break;
     case "stdout":
-      setBusyCursor(false);
-      if (activeMode === "codegen") {
-        codegenLines.push(line ?? "");
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
-      } else {
-        appendTerminalLine(line ?? "");
-      }
-      break;
     case "stderr":
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(line ?? "");
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
       } else {
         appendTerminalLine(line ?? "");
       }
@@ -507,6 +491,7 @@ function handleWorkerMessage(event) {
       hideTerminalInput();
       setBusyCursor(false);
       if (activeMode === "codegen") {
+        renderCodegenOutput();
         updateCodegenProgress(100, currentLanguage === "tr" ? "tamamlandı" : "done");
       }
       setCodegenProgress(false);
@@ -517,9 +502,7 @@ function handleWorkerMessage(event) {
       setBusyCursor(false);
       if (activeMode === "codegen") {
         codegenLines.push(error ?? t("messages.unknownError"));
-        if (codegenOutputEl) {
-          codegenOutputEl.innerHTML = highlightJs(codegenLines.join("\n"));
-        }
+        renderCodegenOutput();
       } else {
         appendTerminalLine(error ?? t("messages.unknownError"));
       }
@@ -754,6 +737,10 @@ if (stopBtn) {
   stopBtn.addEventListener("click", () => {
     setBusyCursor(false);
     terminateWorker();
+    if (activeMode === "codegen") {
+      renderCodegenOutput();
+      setCodegenProgress(false);
+    }
     pendingInput = false;
     hideTerminalInput();
     activeMode = null;
