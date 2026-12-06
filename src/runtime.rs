@@ -917,11 +917,20 @@ fn arrange_with<D, A>(
     })
 }
 
+#[inline]
 fn value_matches(ty: &Type, value: &Value) -> bool {
     match &ty.kind {
         TypeKind::Primitive(primitive) => {
             matches!(value, Value::Literal(literal) if literal.primitive_type() == *primitive)
         }
+        TypeKind::Variable(_) | TypeKind::Rigid(_) => true,
+        kind => value_matches_composite(kind, value),
+    }
+}
+
+#[inline(never)]
+fn value_matches_composite(kind: &TypeKind, value: &Value) -> bool {
+    match kind {
         TypeKind::Named(name) => match value {
             Value::Constructor { ty, .. } => name.matches(ty),
             Value::Set(_) => name.qualifiers.is_empty() && name.name.as_ref() == "küme",
@@ -949,7 +958,7 @@ fn value_matches(ty: &Type, value: &Value) -> bool {
             }
         }
         TypeKind::Function(..) => matches!(value, Value::Function(_)),
-        TypeKind::Variable(_) | TypeKind::Rigid(_) => true,
+        TypeKind::Primitive(_) | TypeKind::Variable(_) | TypeKind::Rigid(_) => unreachable!(),
     }
 }
 
