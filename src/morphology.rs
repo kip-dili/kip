@@ -430,9 +430,10 @@ impl Morphology {
     }
 
     fn validate_suggestions(&self, candidates: BTreeSet<String>) -> Vec<String> {
+        let mut scratch = TraversalScratch::default();
         candidates
             .into_iter()
-            .filter(|candidate| !self.analyze(candidate).is_empty())
+            .filter(|candidate| !scratch.analyze(self, candidate).is_empty())
             .take(RESULT_LIMIT)
             .collect()
     }
