@@ -69,6 +69,16 @@ pub(in crate::compiler) fn rust(
             )
         })
         .unwrap_or_default();
+    let last_early_call =
+        units
+            .iter()
+            .take(last_declaration + 1)
+            .rposition(|unit| match &unit.statement {
+                Statement::Value { value, .. } | Statement::Expression(value) => {
+                    !matches!(value.kind, ExpressionKind::Literal(_))
+                }
+                _ => false,
+            });
     let catalog = Catalog::new(&units);
     let layouts = Layouts::collect(&units);
     let membership = MembershipRegions::analyze(&units, &catalog, &layouts);
@@ -86,6 +96,7 @@ pub(in crate::compiler) fn rust(
         scalar_predicates,
         scalar_used: false,
         last_declaration,
+        last_early_call,
         local: 0,
         active: None,
         epoch: 0,
@@ -119,6 +130,7 @@ struct Compiler<'a> {
     scalar_predicates: BTreeSet<usize>,
     scalar_used: bool,
     last_declaration: usize,
+    last_early_call: Option<usize>,
     local: usize,
     active: Option<DefinitionId>,
     epoch: usize,
@@ -377,11 +389,30 @@ impl Compiler<'_> {
         let Statement::Function {
             parameters,
             clauses,
+            name,
             ..
         } = &self.units[id.unit].statement
         else {
             unreachable!()
         };
+        if self.scalar_units.contains(&id.unit)
+            && self.last_early_call.is_none_or(|early| early < id.unit)
+        {
+            // A function declared after the last early call can only be
+            // entered at an epoch covered by scalar certification.
+            self.scalar_used = true;
+            writeln!(
+                output,
+                "fn body_{}(source_file: &std::path::Path, args: [Datum; {}], site: usize) -> Outcome {{\n\
+                 Outcome::Return(direct_scalar::try_{}(&args).unwrap_or_else(|| fail_no_matching_function(site, {:?})))\n}}",
+                id.unit,
+                parameters.len(),
+                id.unit,
+                name.identifier.to_string(),
+            )
+            .unwrap();
+            return;
+        }
         self.active = Some(id);
         let mut locals = Locals::new();
         let names: Vec<_> = parameters
