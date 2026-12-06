@@ -171,7 +171,7 @@ function isLiteral(value) {
 // Constructor patterns use the declaration's field order. Prefer the written
 // case, then a nominative field, and keep positional order if neither fits.
 function orderFields(cases, fields) {
-    if (cases.length !== fields.length || fields.length <= 1
+    if (cases.length !== fields.length
         || cases.every((expected, index) => fields[index][1] === expected)) return fields;
     return orderByPrimary(cases, fields, ([, written]) => written)?.ordered ?? fields;
 }
@@ -186,6 +186,20 @@ function match(pattern, value, scope) {
         case 3: {
             const [, name, fields] = pattern;
             if (!value?.[data] || value.name !== name || fields.length !== value.fields.length) return false;
+            if (fields.length === 0) return true;
+            if (fields.length === 1) return match(fields[0][0], value.fields[0], scope);
+            if (fields.length === 2) {
+                const cases = value.cases;
+                const first = fields[0][1];
+                const second = fields[1][1];
+                // Swap only when the primary rules select the second field
+                // first and the remaining field fits. Otherwise keep order.
+                const swap = cases.length === 2 && first !== cases[0]
+                    && (second === cases[0] || (first !== NOMINATIVE && second === NOMINATIVE))
+                    && (first === cases[1] || first === NOMINATIVE);
+                return match(fields[swap ? 1 : 0][0], value.fields[0], scope)
+                    && match(fields[swap ? 0 : 1][0], value.fields[1], scope);
+            }
             return orderFields(value.cases, fields).every(([field], index) =>
                 match(field, value.fields[index], scope));
         }
@@ -302,14 +316,14 @@ export async function createRuntime(entry) {
         }
     }
 
-    async function primitive(name, args) {
+    function primitive(name, args) {
         const [a, b, c] = args;
         switch (name) {
             case "yaz":
                 if (args.length === 2) return boolean(writeFile(a, b));
                 write(a);
                 return unit();
-            case "oku": return args.length === 0 ? await readLine() : optional(readFile(a));
+            case "oku": return args.length === 0 ? readLine() : optional(readFile(a));
             case "argüman-oku": return list(node ? [entry, ...process.argv.slice(2)] : []);
             case "çevreden-oku": return optional(node ? process.env[a] : undefined);
             case "dur": return unit();
@@ -468,7 +482,7 @@ export async function createRuntime(entry) {
         while (value?.[tailCall]) {
             const { definition, args } = value;
             const { name, parameters } = definition;
-            if (definition.primitive) return await primitive(name, args);
+            if (definition.primitive) return primitive(name, args);
             if (definition.type !== undefined) return construct(name, definition.type, args, definition.cases);
             const environment = new Map(parameters.map(([name], index) => [name, args[index]]));
             environment.set(activeDefinition, definition);
@@ -489,11 +503,11 @@ export async function createRuntime(entry) {
         define(name, parameters, body) { register(name, { parameters, body }); },
         primitive(name, parameters) { register(name, { parameters, primitive: true }); },
         constructor(name, type, parameters) { register(name, { parameters, type }); },
-        async choose(scope, subject, clauses) {
+        choose(scope, subject, clauses) {
             for (const [pattern, body] of clauses) {
-                if (pattern[0] === 0) return await body(scope);
+                if (pattern[0] === 0) return body(scope);
                 const environment = new Map(scope);
-                if (match(pattern, subject, environment)) return await body(environment);
+                if (match(pattern, subject, environment)) return body(environment);
             }
             throw new TypeError("Kip pattern match is not exhaustive");
         },
