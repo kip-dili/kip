@@ -62,8 +62,8 @@ fn elaborate(prelude: &[SourceStatement], input: &[SourceStatement]) -> Result<V
 
 fn literal(literal: &Literal) -> String {
     match literal {
-        Literal::Integer(n) => n.to_string().parse::<i64>().map_or_else(
-            |_| format!("Integer::parse({:?}).unwrap()", n.to_string()),
+        Literal::Integer(n) => n.as_i64().map_or_else(
+            || format!("Integer::parse({:?}).unwrap()", n.to_string()),
             |n| format!("Integer::from({n}i64)"),
         ),
         Literal::String(s) => format!("Rc::<str>::from({s:?})"),

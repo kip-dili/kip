@@ -10,6 +10,8 @@ pub mod codegen;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub mod compiler;
 pub mod engine;
+mod integer;
+pub use integer::Integer;
 pub mod language_server;
 pub mod lexer;
 pub mod morphology;

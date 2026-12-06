@@ -2,15 +2,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
-#[cfg(kip_frontend)]
-use num_bigint::{BigInt, Sign};
-#[cfg(kip_frontend)]
-use num_integer::Integer;
-#[cfg(kip_frontend)]
-use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
-
-#[cfg(not(kip_frontend))]
-use crate::integer::Integer as BigInt;
+use crate::integer::Integer as Int;
 #[cfg(kip_frontend)]
 use crate::lexer::is_letter;
 #[cfg(not(kip_frontend))]
@@ -78,14 +70,14 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             ("çarpım", [Value::Literal(Integer(a)), Value::Literal(Integer(b))]) => int(a * b),
             ("bölüm", [Value::Literal(Integer(a)), Value::Literal(Integer(b))]) => {
                 int(if b.is_zero() {
-                    BigInt::ZERO
+                    Int::ZERO
                 } else {
                     a.div_floor(b)
                 })
             }
             ("kalan", [Value::Literal(Integer(a)), Value::Literal(Integer(b))]) => {
                 int(if b.is_zero() {
-                    BigInt::ZERO
+                    Int::ZERO
                 } else {
                     a.mod_floor(b)
                 })
@@ -128,10 +120,10 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             }
             ("karekök", [Value::Literal(Float(n))]) => float(n.sqrt()),
             ("taban", [Value::Literal(Float(n))]) => {
-                int(BigInt::from_f64(n.floor()).unwrap_or_default())
+                int(Int::from_f64(n.floor()).unwrap_or_default())
             }
             ("tavan", [Value::Literal(Float(n))]) => {
-                int(BigInt::from_f64(n.ceil()).unwrap_or_default())
+                int(Int::from_f64(n.ceil()).unwrap_or_default())
             }
             ("uzunluk", [Value::Literal(String(text))]) => int(text.chars().count()),
             ("birleşim", [Value::Literal(String(a)), Value::Literal(String(b))]) => {
@@ -164,7 +156,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             ("büyük-hal", [Value::Literal(String(text))]) => string(text.to_uppercase()),
             ("küçük-hal", [Value::Literal(String(text))]) => string(text.to_lowercase()),
             ("tam-sayı-hal", [Value::Literal(String(text))]) => {
-                optional(text.trim().parse::<BigInt>().ok().map(int))
+                optional(text.trim().parse::<Int>().ok().map(int))
             }
             ("tam-sayı-hal", [Value::Literal(Character(ch))]) => int(u32::from(*ch)),
             ("ondalık-sayı-hal", [Value::Literal(String(text))]) => {
@@ -308,13 +300,13 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             .or_else(|| fs::read_to_string(name).ok())
     }
 
-    fn random(&mut self, a: &BigInt, b: &BigInt, span: Span) -> Result<BigInt> {
+    fn random(&mut self, a: &Int, b: &Int, span: Span) -> Result<Int> {
         let base = a.min(b);
-        let one = BigInt::from(1u8);
+        let one = Int::from(1u8);
         let width = &(a.max(b) - base) + &one;
         if let Some(state) = &mut self.rng_state {
             *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            return Ok(base + &BigInt::from(*state).mod_floor(&width));
+            return Ok(base + &Int::from(*state).mod_floor(&width));
         }
         if width == one {
             return Ok(base.clone());
@@ -330,10 +322,7 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             if let Some(last) = bytes.last_mut() {
                 *last &= u8::MAX >> unused;
             }
-            #[cfg(kip_frontend)]
-            let candidate = BigInt::from_bytes_le(Sign::Plus, &bytes);
-            #[cfg(not(kip_frontend))]
-            let candidate = BigInt::from_unsigned_bytes_le(&bytes);
+            let candidate = Int::from_unsigned_bytes_le(&bytes);
             if candidate < width {
                 return Ok(base + &candidate);
             }
@@ -363,7 +352,7 @@ fn literal_text(value: &Literal) -> Cow<'_, str> {
     }
 }
 
-fn char_boundary(text: &str, count: &BigInt) -> usize {
+fn char_boundary(text: &str, count: &Int) -> usize {
     if count.is_negative() {
         return 0;
     }
@@ -396,7 +385,7 @@ pub(super) fn boolean(value: bool) -> RcValue {
     }
 }
 
-fn int(value: impl Into<BigInt>) -> RcValue {
+fn int(value: impl Into<Int>) -> RcValue {
     literal_value(Literal::Integer(value.into()))
 }
 

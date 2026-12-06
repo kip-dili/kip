@@ -1,11 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-#[cfg(kip_frontend)]
-use num_bigint::BigInt;
-
-#[cfg(not(kip_frontend))]
-use crate::integer::Integer as BigInt;
+use crate::integer::Integer;
 
 use crate::source::Span;
 
@@ -247,7 +243,7 @@ impl Type {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     String(Arc<str>),
-    Integer(BigInt),
+    Integer(Integer),
     Float(f64),
     Character(char),
 }
