@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -33,7 +34,19 @@ struct Options {
 }
 
 pub fn main(playground: bool) -> ExitCode {
-    let options = match options(playground) {
+    let mut arguments = env::args_os().skip(1).peekable();
+    if !playground
+        && arguments
+            .peek()
+            .is_some_and(|argument| argument == "compile")
+    {
+        arguments.next();
+        return compile_command(arguments);
+    }
+    let options = match options(
+        playground,
+        arguments.map(|argument| argument.into_string().unwrap()),
+    ) {
         Ok(Some(options)) => options,
         Ok(None) => return ExitCode::SUCCESS,
         Err(error) => {
@@ -53,6 +66,17 @@ pub fn main(playground: bool) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn compile_command(arguments: impl Iterator<Item = OsString>) -> ExitCode {
+    crate::compiler::main(arguments)
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+fn compile_command(_: impl Iterator<Item = OsString>) -> ExitCode {
+    eprintln!("kip compile requires an x86-64 Linux host");
+    ExitCode::FAILURE
 }
 
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -135,19 +159,24 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn options(playground: bool) -> Result<Option<Options>, Box<dyn std::error::Error>> {
+fn options(
+    playground: bool,
+    mut arguments: impl Iterator<Item = String>,
+) -> Result<Option<Options>, Box<dyn std::error::Error>> {
     let mode = if playground { Mode::Exec } else { Mode::Repl };
     let mut options = Options {
         mode,
         ..Options::default()
     };
-    let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "-h" | "--help" => {
                 println!(
                     "Kip\n  kip [--exec | --test | --codegen js|js-modules] [--no-prelude] [-I DIR] [FILE...]"
                 );
+                if !playground {
+                    println!("  kip compile [OPTIONS] FILE");
+                }
                 return Ok(None);
             }
             "-V" | "--version" => {

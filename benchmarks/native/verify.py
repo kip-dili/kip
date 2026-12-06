@@ -28,6 +28,10 @@ GENERAL_RUNTIME_MARKERS = {
 }
 
 
+def compiler_command(command):
+    return [Path(command[0]).resolve(), *command[1:]]
+
+
 def execute(command, directory, environment, stdin=b"", *, timings=None, phase=None):
     start = time.perf_counter()
     try:
@@ -120,7 +124,7 @@ def verify_native(mode, args, case, path, environment, stdin, argv, expected, in
         with_fixtures(args.root, cwd, path.parent.name)
         build_dir.mkdir()
         before = snapshot(cwd)
-        command = [args.compiler, *args.compiler_flag]
+        command = [*args.compiler, *args.compiler_flag]
         phase = "link"
         emitted = artifact
         if mode == "rust":
@@ -246,7 +250,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--interpreter", type=Path, required=True)
-    parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument(
+        "--compiler", nargs="+", metavar="COMMAND",
+        help="override the compiler command prefix (default: INTERPRETER compile)",
+    )
     parser.add_argument(
         "--mode",
         choices=["executable", "rust", "both"],
@@ -264,7 +271,7 @@ def main():
         parser.error("--jobs must be positive")
     args.root = args.root.resolve()
     args.interpreter = args.interpreter.resolve()
-    args.compiler = args.compiler.resolve()
+    args.compiler = compiler_command(args.compiler or [args.interpreter, "compile"])
     mode = args.mode
     modes = ("executable", "rust") if mode == "both" else (mode,)
     override_rustc = args.rustc is not None

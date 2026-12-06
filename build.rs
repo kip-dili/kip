@@ -24,7 +24,7 @@ fn main() {
         return;
     }
 
-    // Prefer the Rust compiler that built kipc when it is still available.
+    // Prefer the Rust compiler that built Kip when it is still available.
     let rustc = std::env::var_os("RUSTC").expect("Cargo sets RUSTC");
     let output = Command::new(rustc)
         .args(["--print", "sysroot"])

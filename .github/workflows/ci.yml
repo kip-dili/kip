@@ -21,6 +21,12 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target wasm32-wasip1
           rustup override set 1.100.1
 
+      - name: Test VS Code extension
+        working-directory: vscode-plugin
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
       - name: Check Rust sources
         run: |
           cargo fmt --all --check
@@ -38,6 +44,5 @@ jobs:
         run: |
           python3 benchmarks/native/verify.py \
             --interpreter target/release/kip \
-            --compiler target/release/kipc \
             --mode both \
             --rustc "$(rustup which rustc)"

@@ -1,7 +1,7 @@
 //! Command-line driver for Kip's native compiler on x86-64 Linux.
 mod standalone;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use crate::engine::{Engine, Error, Language};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP: &str = "Usage: kipc [--no-prelude] [-I DIR] [-o FILE] [--emit=rust] [--lang tr|en] FILE\n\
+const HELP: &str = "Usage: kip compile [--no-prelude] [-I DIR] [-o FILE] [--emit=rust] [--lang tr|en] FILE\n\
      Compile a Kip module to an x86-64 Linux executable.\n\
      --emit=rust writes self-contained Rust. Omit -o for stdout.\n\
      KIPC_RUSTC selects the Rust compiler used to build an executable.";
@@ -33,8 +33,8 @@ struct Options {
     language: Language,
 }
 
-pub fn main() -> ExitCode {
-    match options() {
+pub(crate) fn main(arguments: impl Iterator<Item = OsString>) -> ExitCode {
+    match options(arguments) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(options)) => match compile(&options) {
             Ok(()) => ExitCode::SUCCESS,
@@ -42,21 +42,20 @@ pub fn main() -> ExitCode {
                 if let Some(error) = error.downcast_ref::<Error>() {
                     eprintln!("{}", error.localized(options.language));
                 } else {
-                    eprintln!("kipc: {error}");
+                    eprintln!("kip compile: {error}");
                 }
                 ExitCode::FAILURE
             }
         },
         Err(error) => {
-            eprintln!("kipc: {error}");
+            eprintln!("kip compile: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn options() -> Result<Option<Options>> {
+fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> {
     let mut result = Options::default();
-    let mut args = std::env::args_os().skip(1);
     let mut positional = false;
     while let Some(arg) = args.next() {
         if !positional {
@@ -66,7 +65,7 @@ fn options() -> Result<Option<Options>> {
                     return Ok(None);
                 }
                 Some("-V" | "--version") => {
-                    println!("kipc {}", env!("CARGO_PKG_VERSION"));
+                    println!("Kip {}", env!("CARGO_PKG_VERSION"));
                     return Ok(None);
                 }
                 Some("--") => {
@@ -152,7 +151,7 @@ fn compile(options: &Options) -> Result<()> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let directory = tempfile::Builder::new()
-        .prefix(".kipc-")
+        .prefix(".kip-compile-")
         .tempdir_in(parent)?;
     let source = directory.path().join("program.rs");
     fs::write(&source, rust)?;

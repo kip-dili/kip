@@ -33,23 +33,20 @@ def checkout_info():
     return revision + (" (with tracked changes)" if dirty else ""), toolchain
 
 
-def build_binaries():
+def build_binary():
     output = subprocess.check_output(
         [
-            "cargo", "build", "--locked", "--release", "--bin", "kip", "--bin", "kipc",
+            "cargo", "build", "--locked", "--release", "--bin", "kip",
             "--message-format=json-render-diagnostics",
         ],
         cwd=ROOT,
         encoding="utf-8",
     )
-    binaries = {}
     for line in output.splitlines():
         message = json.loads(line)
-        if message["reason"] == "compiler-artifact" and message["executable"]:
-            binaries[message["target"]["name"]] = Path(message["executable"])
-    if not {"kip", "kipc"} <= binaries.keys():
-        raise RuntimeError("Cargo did not report executables for kip and kipc")
-    return binaries["kip"], binaries["kipc"]
+        if message["reason"] == "compiler-artifact" and message["target"]["name"] == "kip" and message["executable"]:
+            return Path(message["executable"])
+    raise RuntimeError("Cargo did not report a kip executable")
 
 
 def benchmark_cases(directory):
@@ -85,12 +82,12 @@ def measure(command, directory, environment, *, stdin="", expected=None):
     return elapsed
 
 
-def benchmark(kip, kipc, runs, directory):
+def benchmark(kip, runs, directory):
     environment = os.environ | {"KIP_CACHE_DIR": str(directory / "prelude-cache")}
     warmup = directory / "warmup.kip"
     warmup.write_text(STARTUP.source, encoding="utf-8")
     measure([kip, "--exec", warmup], directory, environment, expected=STARTUP.stdout)
-    measure([kipc, "-o", warmup.with_suffix(""), warmup], directory, environment)
+    measure([kip, "compile", "-o", warmup.with_suffix(""), warmup], directory, environment)
     measure([warmup.with_suffix("")], directory, environment, expected=STARTUP.stdout)
 
     results = {}
@@ -101,7 +98,7 @@ def benchmark(kip, kipc, runs, directory):
         commands = {"interpreted": [kip, "--exec", source], "compiled": [artifact]}
         timings = {"interpreted": [], "compiled": [], "compilation": []}
         for trial in range(runs):
-            timings["compilation"].append(measure([kipc, "-o", artifact, source], directory, environment))
+            timings["compilation"].append(measure([kip, "compile", "-o", artifact, source], directory, environment))
             for name in commands if trial % 2 == 0 else reversed(commands):
                 timings[name].append(measure(
                     commands[name], directory, environment, stdin=case.stdin, expected=case.stdout.strip()
@@ -119,7 +116,7 @@ def report(revision, toolchain, runs, results):
         "",
         f"Median wall time across {runs} repetitions per workload after warming the prelude.",
         "Execution times include process startup and input parsing. Compilation uses",
-        "`kipc -o` and includes Rust code generation and linking. The Cargo release",
+        "`kip compile -o` and includes Rust code generation and linking. The Cargo release",
         "build runs before measurement. Both execution modes are checked against expected output.",
         "",
         "| Workload | Rust interpreter (ms) | Compiled Kip (ms) | Compilation (ms) |",
@@ -142,9 +139,9 @@ def main():
         parser.error("--runs must be positive")
 
     revision, toolchain = checkout_info()
-    kip, kipc = build_binaries()
+    kip = build_binary()
     with tempfile.TemporaryDirectory(prefix="kip-benchmark-") as temporary:
-        results = benchmark(kip, kipc, args.runs, Path(temporary))
+        results = benchmark(kip, args.runs, Path(temporary))
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(report(revision, toolchain, args.runs, results), encoding="utf-8")

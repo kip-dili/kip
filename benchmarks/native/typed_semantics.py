@@ -12,7 +12,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from workloads import ROOT
-from verify import execute, file_effects, snapshot, verify_native, with_fixtures
+from verify import compiler_command, execute, file_effects, snapshot, verify_native, with_fixtures
 
 
 @dataclass(frozen=True)
@@ -414,7 +414,10 @@ def check(case, args, scratch, environment):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interpreter", type=Path, required=True)
-    parser.add_argument("--compiler", type=Path, help="omit to verify only the interpreter expectations")
+    parser.add_argument(
+        "--compiler", nargs="+", metavar="COMMAND",
+        help="compiler command prefix, such as target/release/kip compile; omit for interpreter-only checks",
+    )
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
@@ -422,7 +425,7 @@ def main():
         parser.error("--jobs must be positive")
     args.interpreter = args.interpreter.resolve()
     if args.compiler:
-        args.compiler = args.compiler.resolve()
+        args.compiler = compiler_command(args.compiler)
         rustc = shutil.which(args.rustc)
         if rustc is None:
             parser.error(f"cannot run rustc: {args.rustc}")

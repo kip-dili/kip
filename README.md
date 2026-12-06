@@ -23,7 +23,7 @@ selamla.
 
 - [Language Features](#language-features)
 - [Installation](#installation)
-- [Native Compiler](#native-compiler-kipc)
+- [Native Compiler](#native-compiler)
 - [Editor Plugins](#editor-plugins)
 - [WASM Playground](#wasm-playground)
 - [Bytecode Cache](#bytecode-cache)
@@ -210,41 +210,41 @@ cargo run --release --bin kip-playground -- --codegen js path/to/file.kip
 The `js-modules` target writes `runtime.mjs`, numbered modules for the
 compiled source, and `entry.mjs` to initialize and run them in order.
 
-### Native Compiler (kipc)
+### Native Compiler
 
-`kipc` compiles Kip source to an x86-64 Linux executable. It loads the
+`kip compile` compiles Kip source to an x86-64 Linux executable. It loads the
 standard prelude and resolves imports at compile time. The executable uses
 the normal Linux system libraries and runs directly.
 
 ```bash
-cargo build --locked --release --bin kip --bin kipc
-target/release/kipc -o hello path/to/hello.kip
+cargo build --locked --release --bin kip
+target/release/kip compile -o hello path/to/hello.kip
 ./hello
 ```
 
-By default `kipc` writes the executable next to the input and uses the
+By default `kip compile` writes the executable next to the input and uses the
 source stem as its name. Programs keep the source directory as their base
 for source-relative file operations. Add import directories with `-I DIR`,
 skip the automatic prelude with `--no-prelude`, or select diagnostic
 language with `--lang tr|en`.
 
-`--emit=rust` writes the same Rust source that `kipc` uses to build
-executables. Imports and type
-checking run before emission. The generated source uses the Rust standard
-library and contains program-specific types, functions, and overload branches.
+`--emit=rust` writes the same Rust source that `kip compile` uses to build
+executables. Omit `-o` to write it to stdout. Imports and type checking run
+before emission. The generated source uses the Rust standard library and
+contains program-specific types, functions, and overload branches.
 
-`kipc` specializes pure scalar functions when it can verify the overload,
+`kip compile` specializes pure scalar functions when it can verify the overload,
 argument order, and result type. Applications whose winner depends on the
 values supplied at run time use generated dispatch.
 
 ```bash
-target/release/kipc --emit=rust -o dpll.rs tests/succeed/dpll.kip
+target/release/kip compile --emit=rust -o dpll.rs tests/succeed/dpll.kip
 rustc --edition=2024 -O dpll.rs -o dpll
 ./dpll
 ```
 
 `KIPC_RUSTC` selects the Rust compiler for executable builds. By default
-`kipc` uses the toolchain that built it, or `rustc` on `PATH`.
+`kip compile` uses the toolchain that built Kip, or `rustc` on `PATH`.
 
 ### Language Server (kip-lsp)
 
@@ -415,7 +415,7 @@ Python 3.10+ and the Rust toolchain installed.
 python3 benchmarks/benchmark.py
 ```
 
-The runner builds `kip` and `kipc` from the current checkout. It checks
+The runner builds `kip` from the current checkout. It checks
 the output of both execution modes on SAT and UNSAT instances, prime
 generation, tail recursion, list operations, and startup. The Markdown
 report at `target/kip-benchmark.md` records the revision and median

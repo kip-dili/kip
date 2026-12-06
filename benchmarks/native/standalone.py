@@ -188,7 +188,7 @@ def require_elf(artifact):
 
 def emit_standalone(compiler, rustc, source, artifact, environment, directory):
     rust_source = artifact.with_suffix(".rs")
-    execute([compiler, "--emit=rust", "-o", rust_source, source], environment, directory)
+    execute([*compiler, "--emit=rust", "-o", rust_source, source], environment, directory)
     # Compile with rustc alone, without --extern, -L, or a Cargo project.
     rustc_env = {name: value for name, value in environment.items() if name != "RUST_PATH"}
     execute([rustc, "--edition=2024", "-O", rust_source, "-o", artifact], rustc_env, directory)
@@ -231,13 +231,16 @@ def verify(compiler, rustc, directory, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kipc", type=Path, help="path to the current compiler")
+    parser.add_argument(
+        "--compiler", "--kipc", nargs="+", metavar="COMMAND",
+        help="compiler command prefix, such as target/release/kip compile",
+    )
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
     parser.add_argument("--seed", type=lambda value: int(value, 0), default=0xC236DC49)
     parser.add_argument("--oracle-only", action="store_true", help="check generated inputs without compiling")
     args = parser.parse_args()
-    if not args.kipc and not args.oracle_only:
-        parser.error("--kipc is required unless --oracle-only is selected")
+    if not args.compiler and not args.oracle_only:
+        parser.error("--compiler is required unless --oracle-only is selected")
 
     cases = [*original_cases(ROOT), *edge_cases(), *randomized(args.seed), *ring_cases(ROOT)]
     if args.oracle_only:
@@ -245,7 +248,8 @@ def main():
         return
 
     with tempfile.TemporaryDirectory(prefix="kipc-standalone-") as temporary:
-        verify(args.kipc.resolve(), path_for_tool(args.rustc), Path(temporary), cases)
+        compiler = [Path(args.compiler[0]).resolve(), *args.compiler[1:]]
+        verify(compiler, path_for_tool(args.rustc), Path(temporary), cases)
     print(f"Verified {len(cases)} inputs and the unmodified DPLL program (seed {args.seed:#x})")
 
 
