@@ -124,7 +124,23 @@ struct Signature {
     effect: bool,
     constructor: bool,
     declaration: Span,
-    unit: Option<usize>,
+    unit: Option<CheckUnit>,
+}
+
+/// Distinguish statement identity from indices exposed to call-report consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckUnit {
+    Indexed(usize),
+    Unindexed(usize),
+}
+
+impl CheckUnit {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::Indexed(index) => Some(index),
+            Self::Unindexed(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -141,7 +157,8 @@ pub struct Checker {
     types: HashMap<Identifier, usize>,
     constructors: HashMap<Identifier, Vec<Identifier>>,
     headers: HashMap<Identifier, Vec<FunctionHeader>>,
-    unit: Option<usize>,
+    unit: Option<CheckUnit>,
+    unindexed_units: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +233,7 @@ impl RejectedCandidate {
     ) -> Self {
         Self {
             name: name.clone(),
-            unit: signature.unit,
+            unit: signature.unit.and_then(CheckUnit::index),
             declaration: signature.declaration,
             cases: signature.cases.clone(),
             signature: signature.ty.clone(),
@@ -239,18 +256,20 @@ pub(crate) enum Rejection {
 }
 
 impl Checker {
-    pub(crate) fn predeclare_unit(&mut self, unit: Option<usize>, statement: &Statement) {
-        self.unit = unit;
+    pub(crate) fn reserve_unindexed_units(&mut self, count: usize) -> usize {
+        let offset = self.unindexed_units;
+        self.unindexed_units += count;
+        offset
+    }
+
+    pub(crate) fn predeclare_unit(&mut self, unit: CheckUnit, statement: &Statement) {
+        self.unit = Some(unit);
         self.predeclare(statement);
         self.unit = None;
     }
 
-    pub(crate) fn check_unit(
-        &mut self,
-        unit: Option<usize>,
-        statement: &Statement,
-    ) -> Result<Checked> {
-        self.unit = unit;
+    pub(crate) fn check_unit(&mut self, unit: CheckUnit, statement: &Statement) -> Result<Checked> {
+        self.unit = Some(unit);
         let result = self.check(statement);
         self.unit = None;
         result
@@ -258,11 +277,11 @@ impl Checker {
 
     pub(crate) fn trace_failed_unit(
         &mut self,
-        unit: Option<usize>,
+        unit: CheckUnit,
         statement: &Statement,
         failures: &mut Vec<OverloadFailure>,
     ) {
-        self.unit = unit;
+        self.unit = Some(unit);
         let _ = self.check_inner::<true>(statement, Some(failures));
         self.unit = None;
     }
@@ -595,8 +614,9 @@ impl Checker {
     fn insert_signature(&mut self, name: &Identifier, signature: Signature) {
         let existing = self.signatures.entry(name.clone()).or_default();
         if let Some(index) = existing.iter().position(|previous| {
-            // Recording call targets must not change overload replacement.
-            previous.declaration == signature.declaration && previous.cases == signature.cases
+            previous.unit == signature.unit
+                && previous.declaration == signature.declaration
+                && previous.cases == signature.cases
         }) {
             existing[index] = signature;
         } else {
@@ -935,7 +955,7 @@ impl<'a, 'trace, const TRACE: bool> Inference<'a, 'trace, TRACE> {
                 match choice {
                     Ok(ty) if !direct || effects || !signature.effect => {
                         self.record(name, &ty, span);
-                        if let Some(unit) = signature.unit {
+                        if let Some(unit) = signature.unit.and_then(CheckUnit::index) {
                             self.record_call(expression, &ty, || CallTarget::Definition {
                                 unit,
                                 declaration: signature.declaration,
@@ -1276,7 +1296,7 @@ fn signature(
     result: Option<&Type>,
     effect: bool,
     inferred: Option<&Term>,
-    unit: Option<usize>,
+    unit: Option<CheckUnit>,
 ) -> Signature {
     let mut solver = Solver::default();
     let mut variables = HashMap::new();

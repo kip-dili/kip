@@ -17,7 +17,7 @@ use crate::render::Renderer;
 use crate::runtime::{EvalError, Runtime, Value};
 pub use crate::source::Language;
 use crate::source::{Span, display_location};
-use crate::typecheck::{Checked, Checker, OverloadFailure, TypeError, TypeErrorKind};
+use crate::typecheck::{CheckUnit, Checked, Checker, OverloadFailure, TypeError, TypeErrorKind};
 
 const LIBRARY: &[(&str, &str)] = &[
     ("giriş.kip", include_str!("../lib/giriş.kip")),
@@ -157,6 +157,13 @@ pub(crate) struct SourceIssue {
     pub import_span: Option<Span>,
 }
 
+#[derive(Default)]
+pub(crate) struct RecoveredSource {
+    pub statements: Vec<SourceStatement>,
+    pub issues: Vec<SourceIssue>,
+    pub imports: HashMap<Rc<PathBuf>, Span>,
+}
+
 pub(crate) struct CheckReport {
     pub checked: Vec<Checked>,
     pub overload_failures: Vec<OverloadFailure>,
@@ -166,10 +173,23 @@ pub(crate) struct CheckReport {
 #[derive(Deserialize, Serialize)]
 struct ModuleCache {
     key: u64,
-    dependencies: Vec<(PathBuf, String)>,
+    graph: ModuleGraph,
     statements: Vec<SourceStatement>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     editor: Option<crate::cache::EditorSnapshot>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct ModuleGraph {
+    dependencies: Vec<(PathBuf, Rc<str>)>,
+    imports: Vec<ModuleImport>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ModuleImport {
+    importer: PathBuf,
+    relative: PathBuf,
+    resolved: PathBuf,
 }
 
 pub struct Engine<I, O> {
@@ -182,6 +202,7 @@ pub struct Engine<I, O> {
     pub language: Language,
     loaded: HashSet<PathBuf>,
     loading: HashSet<PathBuf>,
+    building: Option<ModuleGraph>,
 }
 
 impl<I: BufRead, O: Write> Engine<I, O> {
@@ -197,6 +218,7 @@ impl<I: BufRead, O: Write> Engine<I, O> {
             language: Language::default(),
             loaded: HashSet::new(),
             loading: HashSet::new(),
+            building: None,
         })
     }
 
@@ -232,7 +254,7 @@ impl<I: BufRead, O: Write> Engine<I, O> {
             return Ok(statements);
         }
         let mut statements = Vec::new();
-        self.load_file(&entry, true, &mut statements)?;
+        self.load_resolved_file(entry, true, &mut statements)?;
         if let Some(cache) = cache
             && let Some(parent) = cache.parent()
             && fs::create_dir_all(parent).is_ok()
@@ -256,31 +278,25 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         let path =
             module_path(path).map_err(|error| source_error(path, "", ErrorKind::Io(error)))?;
         let key = self.module_key();
-        let before = self.loaded.clone();
-        let statements = self.prepare_file(&path)?;
+        self.building = Some(ModuleGraph::default());
+        let statements = self.prepare_file(&path);
+        let mut graph = self.building.take().unwrap();
+        let statements = statements?;
         self.check_statements(&statements)?;
-        let mut dependencies = Vec::new();
-        for file in self
-            .loaded
-            .difference(&before)
-            .filter(|path| !path.starts_with(BUILTIN_ROOT))
+        if !graph.dependencies.is_empty()
+            && let Some(cache_path) = crate::cache::sidecar_path(&path)
         {
-            let source = fs::read_to_string(file)
-                .map_err(|error| source_error(file, "", ErrorKind::Io(error)))?;
-            dependencies.push((file.clone(), source));
-        }
-        if !dependencies.is_empty() {
-            dependencies.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            let cache_path = path.with_extension("iz");
+            graph.dependencies.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             crate::cache::with_module_lock(&cache_path, || {
                 let editor = crate::cache::read_editor(&cache_path).filter(|editor| {
-                    dependencies
+                    graph
+                        .dependencies
                         .iter()
-                        .any(|(file, source)| *file == path && *source == editor.source)
+                        .any(|(file, source)| *file == path && source.as_ref() == editor.source)
                 });
                 let cache = ModuleCache {
                     key,
-                    dependencies,
+                    graph,
                     statements,
                     editor,
                 };
@@ -302,26 +318,17 @@ impl<I: BufRead, O: Write> Engine<I, O> {
             return self.prepare_prelude();
         }
         let mut statements = Vec::new();
-        self.load_file(path, true, &mut statements)?;
+        self.load_resolved_file(resolved_module_path(path)?, true, &mut statements)?;
         Ok(statements)
     }
 
-    fn load_file(
+    fn load_resolved_file(
         &mut self,
-        path: &Path,
+        path: PathBuf,
         primary: bool,
         statements: &mut Vec<SourceStatement>,
     ) -> Result<(), Error> {
         let built_in = path.strip_prefix(BUILTIN_ROOT).ok();
-        let path = if built_in.is_some() {
-            path.to_owned()
-        } else {
-            module_path(path).map_err(|error| Error {
-                path: path.to_owned(),
-                kind: ErrorKind::Io(error),
-                source: None,
-            })?
-        };
         if self.loaded.contains(&path) || !self.loading.insert(path.clone()) {
             return Ok(());
         }
@@ -333,8 +340,26 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                 unit.primary = primary && *unit.path == path;
                 statements.push(unit);
             }
-            self.loaded
-                .extend(cache.dependencies.into_iter().map(|(path, _)| path));
+            self.loaded.extend(
+                cache
+                    .graph
+                    .dependencies
+                    .iter()
+                    .map(|(path, _)| path.clone()),
+            );
+            self.loaded.extend(
+                cache
+                    .graph
+                    .imports
+                    .iter()
+                    .map(|import| &import.resolved)
+                    .filter(|path| path.starts_with(BUILTIN_ROOT))
+                    .cloned(),
+            );
+            if let Some(build) = &mut self.building {
+                build.dependencies.extend(cache.graph.dependencies);
+                build.imports.extend(cache.graph.imports);
+            }
             self.loading.remove(&path);
             return Ok(());
         }
@@ -367,6 +392,14 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                 source: None,
             })?),
         };
+        if built_in.is_none()
+            && let Some(build) = &mut self.building
+        {
+            // Bind the cached AST to the bytes supplied to the parser.
+            build
+                .dependencies
+                .push((path.to_owned(), Rc::clone(&source)));
+        }
         self.collect_source(source, path, primary, statements)
     }
 
@@ -407,21 +440,35 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         source: &str,
         path: &Path,
     ) -> Result<Vec<SourceStatement>, Error> {
-        let mut statements = Vec::new();
-        self.collect_source(source.into(), path, true, &mut statements)?;
-        Ok(statements)
+        self.with_open_source(path, |engine| {
+            let mut statements = Vec::new();
+            engine.collect_source(source.into(), path, true, &mut statements)?;
+            Ok(statements)
+        })
     }
 
-    pub(crate) fn prepare_source_recovering(
-        &mut self,
-        text: &str,
-        path: &Path,
-    ) -> (Vec<SourceStatement>, Vec<SourceIssue>) {
+    pub(crate) fn prepare_source_recovering(&mut self, text: &str, path: &Path) -> RecoveredSource {
+        self.with_open_source(path, |engine| engine.collect_source_recovering(text, path))
+    }
+
+    fn with_open_source<T>(&mut self, path: &Path, collect: impl FnOnce(&mut Self) -> T) -> T {
+        // A file reached through an import cycle is already being collected
+        // from the editor buffer. Loading it again would mix in its disk version.
+        let active = module_path(path)
+            .ok()
+            .filter(|path| self.loading.insert(path.clone()));
+        let result = collect(self);
+        if let Some(path) = active {
+            self.loading.remove(&path);
+        }
+        result
+    }
+
+    fn collect_source_recovering(&mut self, text: &str, path: &Path) -> RecoveredSource {
         let path = Rc::new(path.to_owned());
         let source: Rc<str> = text.into();
         let (mut parser, lex_error) = Parser::new_recovering(&source);
-        let mut units = Vec::new();
-        let mut issues = Vec::new();
+        let mut recovered = RecoveredSource::default();
         let parse_issue = |error| SourceIssue {
             error: Error {
                 path: path.as_ref().clone(),
@@ -437,10 +484,20 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                         Statement::Import { module, .. } => Some(module.annotation.span),
                         _ => None,
                     };
-                    if let Err(error) =
-                        self.collect_statement(&source, &path, true, statement, &mut units)
-                    {
-                        issues.push(SourceIssue { error, import_span });
+                    let first = recovered.statements.len();
+                    if let Err(error) = self.collect_statement(
+                        &source,
+                        &path,
+                        true,
+                        statement,
+                        &mut recovered.statements,
+                    ) {
+                        recovered.issues.push(SourceIssue { error, import_span });
+                    }
+                    if let Some(span) = import_span {
+                        for unit in &recovered.statements[first..] {
+                            recovered.imports.entry(unit.path.clone()).or_insert(span);
+                        }
                     }
                 }
                 Err(error) => {
@@ -448,13 +505,13 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                         && error.span.start == source.len()
                         && matches!(error.kind, crate::parser::ParseErrorKind::Expected("nokta"));
                     if !interrupted {
-                        issues.push(parse_issue(error));
+                        recovered.issues.push(parse_issue(error));
                     }
                 }
             }
         }
-        issues.extend(lex_error.map(parse_issue));
-        (units, issues)
+        recovered.issues.extend(lex_error.map(parse_issue));
+        recovered
     }
 
     fn collect_source(
@@ -497,12 +554,20 @@ impl<I: BufRead, O: Write> Engine<I, O> {
                     path,
                     source,
                     ErrorKind::ImportMissing {
-                        relative,
+                        relative: relative.clone(),
                         span: module.annotation.span,
                     },
                 )
             })?;
-            self.load_file(&imported, false, units)?;
+            let resolved = resolved_module_path(&imported)?;
+            if let Some(build) = &mut self.building {
+                build.imports.push(ModuleImport {
+                    importer: path.as_ref().clone(),
+                    relative,
+                    resolved: resolved.clone(),
+                });
+            }
+            self.load_resolved_file(resolved, false, units)?;
         } else {
             units.push(SourceStatement {
                 path: Rc::clone(path),
@@ -596,11 +661,18 @@ impl<I: BufRead, O: Write> Engine<I, O> {
         mut overload_failures: Option<&mut Vec<OverloadFailure>>,
     ) -> Result<(), Error> {
         let mut next = self.checker.clone();
+        let (start, unit_at): (usize, fn(usize) -> CheckUnit) = match offset {
+            Some(offset) => (offset, CheckUnit::Indexed),
+            None => (
+                next.reserve_unindexed_units(statements.len()),
+                CheckUnit::Unindexed,
+            ),
+        };
         for (index, unit) in statements.iter().enumerate() {
-            next.predeclare_unit(offset.map(|offset| offset + index), &unit.statement);
+            next.predeclare_unit(unit_at(start + index), &unit.statement);
         }
         for (index, unit) in statements.iter().enumerate() {
-            let unit_id = offset.map(|offset| offset + index);
+            let unit_id = unit_at(start + index);
             let checked = next
                 .check_unit(unit_id, &unit.statement)
                 .map_err(|mut error| {
@@ -709,18 +781,27 @@ impl<I: BufRead, O: Write> Engine<I, O> {
     }
 
     fn restore_module(&self, path: &Path) -> Option<ModuleCache> {
-        let file = fs::File::open(path.with_extension("iz")).ok()?;
+        let file = fs::File::open(crate::cache::sidecar_path(path)?).ok()?;
         let cache: ModuleCache = serde_json::from_reader(io::BufReader::new(file)).ok()?;
         if cache.key != self.module_key()
             || !cache
+                .graph
                 .dependencies
                 .iter()
                 .any(|(dependency, _)| dependency == path)
         {
             return None;
         }
-        for (file, previous) in &cache.dependencies {
-            if fs::read_to_string(file).ok()?.as_str() != previous {
+        for import in &cache.graph.imports {
+            let selected = self.resolve_module(&import.importer, &import.relative)?;
+            if resolved_module_path(&selected).ok()? != import.resolved {
+                return None;
+            }
+        }
+        for (file, previous) in &cache.graph.dependencies {
+            if (file != path && self.loading.contains(file))
+                || fs::read_to_string(file).ok()?.as_str() != previous.as_ref()
+            {
                 return None;
             }
         }
@@ -746,6 +827,17 @@ fn module_path(path: &Path) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::Unsupported => std::path::absolute(path),
         result => result,
     }
+}
+
+fn resolved_module_path(path: &Path) -> Result<PathBuf, Error> {
+    if path.starts_with(BUILTIN_ROOT) {
+        return Ok(path.to_owned());
+    }
+    module_path(path).map_err(|error| Error {
+        path: path.to_owned(),
+        kind: ErrorKind::Io(error),
+        source: None,
+    })
 }
 
 fn prelude_cache_path() -> Option<PathBuf> {

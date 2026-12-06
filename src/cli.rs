@@ -156,7 +156,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             }
             for path in &options.files {
                 let mut files = Vec::new();
-                collect_sources(Path::new(path), &mut files)?;
+                collect_sources(Path::new(path), true, &mut files)?;
                 files.sort_unstable();
                 for file in files {
                     engine.build_file(&file)?;
@@ -510,16 +510,19 @@ fn write_parse_error(
     )
 }
 
-fn collect_sources(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    if std::fs::metadata(path)?.is_dir() {
+fn collect_sources(path: &Path, explicit: bool, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.is_dir() {
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
             if !file_type.is_symlink() {
-                collect_sources(&entry.path(), files)?;
+                collect_sources(&entry.path(), false, files)?;
             }
         }
-    } else if path.extension().is_some_and(|extension| extension == "kip") {
+    } else if metadata.is_file()
+        && (explicit || path.extension().is_some_and(|extension| extension == "kip"))
+    {
         files.push(path.to_owned());
     }
     Ok(())

@@ -6,24 +6,24 @@ mod uri;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 
-use crate::engine::{BUILTIN_ROOT, Engine, ErrorKind};
+use crate::engine::{BUILTIN_ROOT, Engine, ErrorKind, RecoveredSource};
 use crate::formatter;
 use crate::parser::ParseContext;
 use crate::source::{LineIndex, Position, Span};
-use crate::typecheck::{Checker, TypeErrorKind};
+use crate::typecheck::{CheckUnit, Checker, TypeErrorKind};
 
 use index::Index;
 use uri::file_path as uri_path;
 
 type ServerResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEBOUNCE: Duration = Duration::from_millis(70);
-const CACHE_VERSION: &str = concat!("kip-rust-lsp-v4-", env!("CARGO_PKG_VERSION"));
+const CACHE_VERSION: &str = concat!("kip-rust-lsp-v5-", env!("CARGO_PKG_VERSION"));
 
 pub fn run() -> ServerResult<()> {
     let (connection, threads) = Connection::stdio();
@@ -54,7 +54,6 @@ pub fn run() -> ServerResult<()> {
                 if connection.handle_shutdown(&request)? {
                     break;
                 }
-                server.update_due(&connection)?;
                 server.respond(&connection, request)?;
             }
             Message::Notification(notification) => {
@@ -120,8 +119,9 @@ impl Server {
             .iter()
             .enumerate()
             .map(|(id, unit)| {
-                prelude_checker.predeclare_unit(Some(id), &unit.statement);
-                prelude_checker.check_unit(Some(id), &unit.statement).ok()
+                let id = CheckUnit::Indexed(id);
+                prelude_checker.predeclare_unit(id, &unit.statement);
+                prelude_checker.check_unit(id, &unit.statement).ok()
             })
             .collect::<Vec<_>>();
         let standard_library = Index::build(&library, &mut engine.names, &checked);
@@ -167,10 +167,16 @@ impl Server {
     }
 
     fn respond(&mut self, connection: &Connection, request: Request) -> ServerResult<()> {
-        if let Some(uri) = request.params["textDocument"]["uri"].as_str() {
-            self.flush_pending(connection, uri)?;
-        }
-        connection.sender.send(self.request(request).into())?;
+        let response = if request.method == "textDocument/formatting" {
+            self.formatting(request)
+        } else {
+            self.update_due(connection)?;
+            if let Some(uri) = request.params["textDocument"]["uri"].as_str() {
+                self.flush_pending(connection, uri)?;
+            }
+            self.request(request)
+        };
+        connection.sender.send(response.into())?;
         Ok(())
     }
 
@@ -289,7 +295,11 @@ impl Server {
         document.cacheable = false;
         let path = uri_path(uri).unwrap_or_else(|| PathBuf::from("<kip-document>"));
         self.engine.reset_parser(self.prelude_context.clone());
-        let (statements, issues) = self.engine.prepare_source_recovering(&document.text, &path);
+        let RecoveredSource {
+            statements,
+            issues,
+            imports,
+        } = self.engine.prepare_source_recovering(&document.text, &path);
         document.dependencies = self
             .engine
             .modules()
@@ -318,23 +328,21 @@ impl Server {
             if issue.import_span.is_some()
                 && let Some((source, span)) = error.source.as_deref().zip(error.span())
             {
-                let lines = LineIndex::new(source);
-                item["relatedInformation"] = json!([{
-                    "location": { "uri": index::path_uri(&error.path), "range": source_range(&lines, source, span) },
-                    "message": error.to_string(),
-                }]);
+                item["relatedInformation"] =
+                    related_information(&error.path, source, span, &error.to_string());
             }
             document.diagnostics.push(item);
         }
         let mut checker = self.prelude_checker.clone();
         for (id, unit) in statements.iter().enumerate() {
-            checker.predeclare_unit(Some(self.prelude.len() + id), &unit.statement);
+            checker.predeclare_unit(CheckUnit::Indexed(self.prelude.len() + id), &unit.statement);
         }
         let mut checked = Vec::with_capacity(statements.len());
         for (id, unit) in statements.iter().enumerate() {
-            let result = match checker.check_unit(Some(self.prelude.len() + id), &unit.statement) {
+            let id = CheckUnit::Indexed(self.prelude.len() + id);
+            let result = match checker.check_unit(id, &unit.statement) {
                 Ok(result) => Some(result),
-                Err(error) if unit.path.as_path() == path => {
+                Err(error) => {
                     let message = match &error.kind {
                         TypeErrorKind::UnknownName(name) => format!(
                             "'{name}' is not recognized.
@@ -342,12 +350,18 @@ impl Server {
                         ),
                         _ => error.to_string(),
                     };
-                    document
-                        .diagnostics
-                        .push(diagnostic(document, error.span, message));
+                    if unit.primary {
+                        document
+                            .diagnostics
+                            .push(diagnostic(document, error.span, message));
+                    } else if let Some(&import) = imports.get(&unit.path) {
+                        let mut item = diagnostic(document, import, message.clone());
+                        item["relatedInformation"] =
+                            related_information(&unit.path, &unit.source, error.span, &message);
+                        document.diagnostics.push(item);
+                    }
                     None
                 }
-                Err(_) => None,
             };
             checked.push(result);
         }
@@ -398,12 +412,13 @@ impl Server {
             "textDocument/documentHighlight" => {
                 let mut ranges = Vec::new();
                 if let Some(definition) = at.and_then(|item| item.definition.as_ref()) {
+                    let mut seen = HashSet::new();
                     for other in document.index.occurrences(uri) {
                         if !other.binding && other.definition.as_ref() == Some(definition) {
-                            let highlight =
-                                json!({ "range": range(document, other.span), "kind": 1 });
-                            if !ranges.contains(&highlight) {
-                                ranges.push(highlight);
+                            let start = document.lines.position(&document.text, other.span.start);
+                            let end = document.lines.position(&document.text, other.span.end);
+                            if seen.insert((start, end)) {
+                                ranges.push(json!({ "range": range_json(start, end), "kind": 1 }));
                             }
                         }
                     }
@@ -419,27 +434,45 @@ impl Server {
                         .collect::<Vec<_>>()
                 )
             }
-            "textDocument/formatting" => {
-                if let Ok(formatted) = formatter::format(&document.text)
-                    && document.text != formatted
-                {
-                    json!([{
-                        "range": range(document, Span::new(0, document.text.len())),
-                        "newText": formatted
-                    }])
-                } else {
-                    json!([])
-                }
-            }
             _ => return Response::new_err(request.id, -32601, "Method not found".into()),
         };
         Response::new_ok(request.id, result)
     }
+
+    fn formatting(&self, request: Request) -> Response {
+        let document = request.params["textDocument"]["uri"]
+            .as_str()
+            .and_then(|uri| self.documents.get(uri));
+        let result = document.map_or(Value::Null, |document| {
+            // Edits are applied to the buffer on receipt. Formatting has no
+            // dependency on the later type-check and index rebuild.
+            if let Ok(formatted) = formatter::format(&document.text)
+                && document.text != formatted
+            {
+                json!([{
+                    "range": range(document, Span::new(0, document.text.len())),
+                    "newText": formatted
+                }])
+            } else {
+                json!([])
+            }
+        });
+        Response::new_ok(request.id, result)
+    }
+}
+
+fn editor_cache_path(source: &Path) -> Option<PathBuf> {
+    let cache = crate::cache::sidecar_path(source)?;
+    source.symlink_metadata().ok()?.is_file().then_some(cache)
 }
 
 fn read_cache(uri: &str, source: &str) -> Option<Index> {
-    let path = uri_path(uri)?.with_extension("iz");
-    let editor = crate::cache::read_editor(&path)?;
+    let path = editor_cache_path(&uri_path(uri)?)?;
+    restore_index(uri, &path, source)
+}
+
+fn restore_index(uri: &str, cache: &Path, source: &str) -> Option<Index> {
+    let editor = crate::cache::read_editor(cache)?;
     if editor.version != CACHE_VERSION || editor.source != source {
         return None;
     }
@@ -447,19 +480,21 @@ fn read_cache(uri: &str, source: &str) -> Option<Index> {
 }
 
 fn write_cache(uri: &str, document: &Document) -> io::Result<()> {
-    if read_cache(uri, &document.text).is_some() {
-        return Ok(());
-    }
     let Some(path) = uri_path(uri) else {
         return Ok(());
     };
+    let Some(cache) = editor_cache_path(&path) else {
+        return Ok(());
+    };
+    if restore_index(uri, &cache, &document.text).is_some() {
+        return Ok(());
+    }
     // A cache must correspond to the saved bytes rather than an unsaved buffer.
     if fs::read_to_string(&path)? != document.text {
         return Ok(());
     }
-    let path = path.with_extension("iz");
     crate::cache::write_editor(
-        &path,
+        &cache,
         crate::cache::EditorSnapshot {
             version: CACHE_VERSION.into(),
             source: document.text.clone(),
@@ -472,14 +507,29 @@ fn diagnostic(document: &Document, span: Span, message: String) -> Value {
     json!({ "range": range(document, span), "source": "kip", "severity": 1, "message": message })
 }
 
+fn related_information(path: &Path, source: &str, span: Span, message: &str) -> Value {
+    let lines = LineIndex::new(source);
+    json!([{
+        "location": { "uri": index::path_uri(path), "range": source_range(&lines, source, span) },
+        "message": message,
+    }])
+}
+
 fn range(document: &Document, span: Span) -> Value {
     source_range(&document.lines, &document.text, span)
 }
 
 fn source_range(lines: &LineIndex, text: &str, span: Span) -> Value {
+    range_json(
+        lines.position(text, span.start),
+        lines.position(text, span.end),
+    )
+}
+
+fn range_json(start: Position, end: Position) -> Value {
     json!({
-        "start": position_json(lines.position(text, span.start)),
-        "end": position_json(lines.position(text, span.end)),
+        "start": position_json(start),
+        "end": position_json(end),
     })
 }
 
@@ -552,6 +602,64 @@ mod tests {
     }
 
     #[test]
+    fn formatting_reads_the_new_buffer_without_flushing_pending_analysis() -> ServerResult<()> {
+        let (connection, client) = Connection::memory();
+        let mut server = Server::new()?;
+        let uri = "untitled:Untitled-1";
+        server
+            .documents
+            .insert(uri.into(), Document::open("5'i yaz.\n".into(), Some(1)));
+        server.notify(
+            &connection,
+            Notification::new(
+                "textDocument/didChange".into(),
+                json!({
+                    "textDocument": { "uri": uri, "version": 2 },
+                    "contentChanges": [
+                        {
+                            "range": {
+                                "start": { "line": 0, "character": 0 },
+                                "end": { "line": 0, "character": 1 }
+                            },
+                            "text": "   1"
+                        },
+                        {
+                            "range": {
+                                "start": { "line": 1, "character": 0 },
+                                "end": { "line": 1, "character": 0 }
+                            },
+                            "text": "  2'yi  yaz.\n"
+                        }
+                    ]
+                }),
+            ),
+        )?;
+        server.respond(
+            &connection,
+            Request::new(
+                1.into(),
+                "textDocument/formatting".into(),
+                json!({ "textDocument": { "uri": uri } }),
+            ),
+        )?;
+        let Message::Response(response) = client.receiver.try_recv()? else {
+            panic!("expected formatting response before diagnostics");
+        };
+        assert_eq!(
+            response.result.unwrap()[0]["newText"],
+            "1'i yaz.\n2'yi yaz.\n"
+        );
+        assert!(server.due.contains_key(uri));
+
+        server.flush_pending(&connection, uri)?;
+        let Message::Notification(notification) = client.receiver.try_recv()? else {
+            panic!("expected diagnostics after pending analysis");
+        };
+        assert_eq!(notification.params["version"], 2);
+        Ok(())
+    }
+
+    #[test]
     fn incomplete_edits_keep_preceding_editor_information() -> ServerResult<()> {
         let mut server = Server::new()?;
         let uri = "file:///recovery.kip";
@@ -588,6 +696,76 @@ mod tests {
     }
 
     #[test]
+    fn cyclic_import_does_not_reload_the_open_buffer_from_disk() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("örnek.kip");
+        let dependency = directory.path().join("deniz.kip");
+        fs::write(&path, "denizi yükle.\n1'i yaz.\n")?;
+        fs::write(&dependency, "örneği yükle.\n")?;
+
+        let uri = uri::file_uri(&path);
+        let text = concat!(
+            "denizi yükle.\n\n",
+            "(bu doğruluğun) durumu,\n  bu doğruysa, 5;\n  değilse, 7.\n",
+            "(doğrunun durumunu) yaz.\n",
+        );
+        let mut server = Server::new()?;
+        server
+            .documents
+            .insert(uri.clone(), Document::open(text.into(), Some(1)));
+        server.analyze(&uri);
+
+        let document = &server.documents[&uri];
+        assert!(
+            document.diagnostics.is_empty(),
+            "{:?}",
+            document.diagnostics
+        );
+        assert_eq!(
+            document.dependencies,
+            HashSet::from([dependency.canonicalize()?])
+        );
+        let reference = text.find("durumunu").unwrap();
+        let definition = document
+            .index
+            .at(&uri, reference)
+            .and_then(|occurrence| occurrence.definition.as_ref())
+            .expect("definition from the unsaved buffer");
+        assert_eq!(definition["uri"], uri);
+        assert_eq!(definition["range"]["start"]["line"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn imported_type_error_points_to_root_import_and_actual_source() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("örnek.kip");
+        let imported = directory.path().join("göl.kip");
+        fs::write(directory.path().join("deniz.kip"), "gölü yükle.\n")?;
+        fs::write(&imported, "\n\ndizge olarak 5'i yaz.\n")?;
+        let uri = uri::file_uri(&root);
+        let text = "denizi yükle.\n1'i yaz.\n";
+        let mut server = Server::new()?;
+        server
+            .documents
+            .insert(uri.clone(), Document::open(text.into(), Some(1)));
+        server.analyze(&uri);
+
+        let diagnostics = &server.documents[&uri].diagnostics;
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0]["range"]["start"]["line"], 0);
+        assert_eq!(diagnostics[0]["range"]["end"]["character"], 6);
+        let location = &diagnostics[0]["relatedInformation"][0]["location"];
+        assert_eq!(location["uri"], uri::file_uri(&imported.canonicalize()?));
+        assert_eq!(location["range"]["start"]["line"], 2);
+
+        fs::write(&imported, "5'i yaz.\n")?;
+        server.analyze(&uri);
+        assert!(server.documents[&uri].diagnostics.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn editor_save_preserves_the_module_cache() -> ServerResult<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("program.kip");
@@ -619,6 +797,39 @@ mod tests {
         assert!(read_cache(&uri, text).is_some());
         build()?;
         assert!(read_cache(&uri, text).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn editor_save_does_not_cache_non_kip_source_paths() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("program.iz");
+        let text = "5'i yaz.\n";
+        fs::write(&path, text)?;
+        let document = Document::open(text.into(), None);
+        write_cache(&uri::file_uri(&path), &document)?;
+
+        let extensionless = directory.path().join("program");
+        fs::write(&extensionless, text)?;
+        write_cache(&uri::file_uri(&extensionless), &document)?;
+        assert_eq!(fs::read_to_string(&path)?, text);
+        assert_eq!(fs::read_to_string(&extensionless)?, text);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_save_does_not_replace_a_symlink_target_with_a_sidecar() -> ServerResult<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("program.iz");
+        let path = directory.path().join("program.kip");
+        let text = "5'i yaz.\n";
+        fs::write(&target, text)?;
+        std::os::unix::fs::symlink(&target, &path)?;
+
+        let document = Document::open(text.into(), None);
+        write_cache(&uri::file_uri(&path), &document)?;
+        assert_eq!(fs::read_to_string(&target)?, text);
         Ok(())
     }
 

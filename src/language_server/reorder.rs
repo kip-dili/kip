@@ -10,7 +10,7 @@ use crate::engine::SourceStatement;
 use crate::lexer::{TokenKind, tokenize};
 use crate::names::reference_names;
 use crate::source::Span;
-use crate::typecheck::{CallTarget, Checked, Checker};
+use crate::typecheck::{CallTarget, CheckUnit, Checked, Checker};
 
 use super::{Server, position, range, uri_path};
 
@@ -211,14 +211,14 @@ impl Server {
 fn check(prelude: &Checker, offset: usize, statements: &[SourceStatement]) -> Option<Vec<Checked>> {
     let mut checker = prelude.clone();
     for (index, unit) in statements.iter().enumerate() {
-        checker.predeclare_unit(Some(offset + index), &unit.statement);
+        checker.predeclare_unit(CheckUnit::Indexed(offset + index), &unit.statement);
     }
     statements
         .iter()
         .enumerate()
         .map(|(index, unit)| {
             checker
-                .check_unit(Some(offset + index), &unit.statement)
+                .check_unit(CheckUnit::Indexed(offset + index), &unit.statement)
                 .ok()
         })
         .collect()

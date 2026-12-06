@@ -1,9 +1,13 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+pub(crate) fn sidecar_path(source: &Path) -> Option<PathBuf> {
+    (source.extension()? == "kip").then(|| source.with_extension("iz"))
+}
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct EditorSnapshot {

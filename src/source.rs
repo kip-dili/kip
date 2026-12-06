@@ -73,7 +73,7 @@ impl Span {
 }
 
 /// An LSP position, using zero-based lines and UTF-16 columns.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position {
     pub line: usize,
     pub character: usize,
