@@ -170,6 +170,17 @@ impl Emitter<'_> {
         {
             return self.expression(&clause.body, locals, tail);
         }
+        if let Some(site) = failure
+            && let Some(patterns) = dense_unsigned_patterns(clauses)
+        {
+            let mut source = format!("match {subject}.to_u32() {{\n");
+            for (clause, pattern) in clauses.iter().zip(patterns) {
+                let body = self.expression(&clause.body, locals, tail)?;
+                writeln!(source, "Some({pattern}) => {{\n{body}\n}},").unwrap();
+            }
+            writeln!(source, "_ => fail_no_matching_clause({site}),\n}}").unwrap();
+            return Some(source);
+        }
         let mut source = format!("match {subject} {{\n");
         let mut truth_seen = [false; 2];
         for clause in clauses {
@@ -333,6 +344,24 @@ impl Emitter<'_> {
         writeln!(source, "{value}\n}}").unwrap();
         Some(source)
     }
+}
+
+// Avoid a sequence of arbitrary-precision equality checks when Rust can
+// lower dense small literals to a switch. Other patterns keep their order.
+fn dense_unsigned_patterns(clauses: &[Clause]) -> Option<Vec<u32>> {
+    if clauses.len() < 4 {
+        return None;
+    }
+    let patterns: Vec<_> = clauses
+        .iter()
+        .map(|clause| match &clause.pattern.kind {
+            PatternKind::Literal(Literal::Integer(value)) => value.to_string().parse::<u32>().ok(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let unique: BTreeSet<_> = patterns.iter().copied().collect();
+    let span = u64::from(unique.last()? - unique.first()?) + 1;
+    (unique.len() == patterns.len() && span <= 2 * patterns.len() as u64).then_some(patterns)
 }
 
 fn rust_type(kind: ScalarResult) -> &'static str {
