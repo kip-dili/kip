@@ -82,10 +82,18 @@ function orderByPrimary(cases, args, writtenCase, compatible) {
 function arrange(definition, args) {
     const { parameters } = definition;
     if (parameters.length === args.length) {
-        if (parameters.every(([, expected, type], index) => {
-            const [value, [written]] = args[index];
-            return expected === written && matchesType(type, value);
-        })) return { score: 0, ordered: args.map(([value]) => value) };
+        let count = 0;
+        while (count < args.length) {
+            const parameter = parameters[count];
+            const argument = args[count];
+            if (parameter[1] !== argument[1][0] || !matchesType(parameter[2], argument[0])) break;
+            count++;
+        }
+        if (count === args.length) {
+            const ordered = [];
+            for (let index = 0; index < count; index++) ordered.push(args[index][0]);
+            return { score: 0, ordered };
+        }
 
         // Without spare nominatives, a successful primary ordering would
         // choose the same arguments at score zero as the general pass.
@@ -106,35 +114,46 @@ function arrange(definition, args) {
             }
         }
     }
-    const available = args.slice();
     const ordered = [];
     let score = 0;
-    for (const [, expected, type] of parameters) {
-        let best = -1;
+    let available = args;
+    let remaining = args.length;
+    for (let domain = 0; domain < parameters.length && remaining > 0; domain++) {
+        const parameter = parameters[domain];
+        const expected = parameter[1];
+        const type = parameter[2];
+        let selected = -1;
         let bestPenalty = Infinity;
-        for (let index = 0; index < available.length; index++) {
-            const [value, forms, flexible] = available[index];
-            if (!matchesType(type, value)) continue;
-            const [written] = forms;
+        for (let index = 0; index < args.length; index++) {
+            const argument = available[index];
+            if (argument === undefined) continue;
+            const value = argument[0];
+            const forms = argument[1];
+            const flexible = argument[2];
+            const written = forms[0];
             let penalty;
             if (expected === written) penalty = 0;
             else if (forms.includes(expected)) penalty = 2;
             else if (forms.includes(NOMINATIVE) || expected === 8 && written === 1 || expected === 1 && written === 8) penalty = 3;
             else if (flexible && !(expected === INSTRUMENTAL && written === GENITIVE)) penalty = 4;
             else continue;
+            if (!matchesType(type, value)) continue;
             if (penalty < bestPenalty) {
-                best = index;
+                selected = index;
                 bestPenalty = penalty;
             }
             if (penalty === 0) break;
         }
-        if (best >= 0) {
+        if (selected >= 0) {
             score += bestPenalty;
-            ordered.push(available[best][0]);
-            available.splice(best, 1);
+            ordered.push(args[selected][0]);
+            if (--remaining === 0) return { score, ordered };
+            // Preserve argument order for ties, and copy only when other arguments remain.
+            if (available === args) available = args.slice();
+            available[selected] = undefined;
         }
     }
-    if (available.length !== 0) return undefined;
+    if (remaining !== 0) return undefined;
     return { score, ordered };
 }
 
