@@ -179,14 +179,14 @@ impl Integer {
 
     fn div_rem_floor(&self, divisor: &Self) -> (Self, Self) {
         assert!(!divisor.is_zero(), "division by zero");
-        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &divisor.0) {
-            if let Some(quotient) = left.checked_div(*right) {
-                let remainder = left % right;
-                if remainder != 0 && (*left < 0) != (*right < 0) {
-                    return ((quotient - 1).into(), (remainder + right).into());
-                }
-                return (quotient.into(), remainder.into());
+        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &divisor.0)
+            && let Some(quotient) = left.checked_div(*right)
+        {
+            let remainder = left % right;
+            if remainder != 0 && (*left < 0) != (*right < 0) {
+                return ((quotient - 1).into(), (remainder + right).into());
             }
+            return (quotient.into(), remainder.into());
         }
         let (left_negative, left) = self.signed_digits();
         let (right_negative, right) = divisor.signed_digits();
@@ -220,15 +220,10 @@ impl Integer {
 
     fn signed_digits(&self) -> (bool, Cow<'_, [u32]>) {
         match &self.0 {
-            Repr::Small(value) => {
-                let mut magnitude = value.unsigned_abs();
-                let mut digits = Vec::new();
-                while magnitude != 0 {
-                    digits.push((magnitude % BASE) as u32);
-                    magnitude /= BASE;
-                }
-                (*value < 0, Cow::Owned(digits))
-            }
+            Repr::Small(value) => (
+                *value < 0,
+                Cow::Owned(digits_from_u64(value.unsigned_abs())),
+            ),
             Repr::Large { negative, digits } => (*negative, Cow::Borrowed(digits)),
         }
     }
@@ -269,6 +264,18 @@ fn digits_to_u64(digits: &[u32]) -> Option<u64> {
     digits.iter().rev().try_fold(0u64, |value, &digit| {
         value.checked_mul(BASE)?.checked_add(u64::from(digit))
     })
+}
+
+fn digits_from_u64(mut value: u64) -> Vec<u32> {
+    if value < BASE {
+        return (value != 0).then_some(value as u32).into_iter().collect();
+    }
+    let mut digits = Vec::with_capacity(3);
+    while value != 0 {
+        digits.push((value % BASE) as u32);
+        value /= BASE;
+    }
+    digits
 }
 
 // Convert between decimal limbs and binary words, both least significant first.
@@ -362,12 +369,31 @@ fn multiply_digits(left: &[u32], right: &[u32]) -> Vec<u32> {
     result
 }
 
+fn multiply_by_digit(digits: &[u32], multiplier: u32, product: &mut Vec<u32>) {
+    product.clear();
+    let multiplier = u64::from(multiplier);
+    let mut carry = 0;
+    for &digit in digits {
+        let value = u64::from(digit) * multiplier + carry;
+        product.push((value % BASE) as u32);
+        carry = value / BASE;
+    }
+    if carry != 0 {
+        product.push(carry as u32);
+    }
+}
+
 fn divide_digits(dividend: &[u32], divisor: &[u32]) -> (Vec<u32>, Vec<u32>) {
     if compare_digits(dividend, divisor).is_lt() {
         return (Vec::new(), dividend.to_vec());
     }
-    if let [divisor] = divisor {
-        let divisor = u64::from(*divisor);
+    // Each step brings down a limb. Bound the divisor so the intermediate
+    // remainder * BASE + next fits in a u64.
+    let word = match divisor {
+        [digit] => Some(u64::from(*digit)),
+        _ => digits_to_u64(divisor).filter(|&divisor| divisor <= u64::MAX / BASE),
+    };
+    if let Some(divisor) = word {
         let mut quotient = vec![0; dividend.len()];
         let mut remainder = 0;
         for (digit, &next) in quotient.iter_mut().zip(dividend).rev() {
@@ -376,17 +402,12 @@ fn divide_digits(dividend: &[u32], divisor: &[u32]) -> (Vec<u32>, Vec<u32>) {
             remainder = value % divisor;
         }
         trim_digits(&mut quotient);
-        return (
-            quotient,
-            (remainder != 0)
-                .then_some(remainder as u32)
-                .into_iter()
-                .collect(),
-        );
+        return (quotient, digits_from_u64(remainder));
     }
 
     let mut quotient = vec![0; dividend.len()];
     let mut remainder = Vec::with_capacity(divisor.len() + 1);
+    let mut product = Vec::with_capacity(divisor.len() + 1);
     for (digit, &next) in quotient.iter_mut().zip(dividend).rev() {
         if !remainder.is_empty() || next != 0 {
             remainder.insert(0, next);
@@ -396,18 +417,17 @@ fn divide_digits(dividend: &[u32], divisor: &[u32]) -> (Vec<u32>, Vec<u32>) {
         }
         // Each step appends one base limb, so one limb can hold the quotient.
         let (mut low, mut high) = (1, BASE as u32);
-        let mut product = divisor.to_vec();
         while high - low > 1 {
             let middle = low + (high - low) / 2;
-            let candidate = multiply_digits(divisor, &[middle]);
-            if compare_digits(&candidate, &remainder).is_gt() {
+            multiply_by_digit(divisor, middle, &mut product);
+            if compare_digits(&product, &remainder).is_gt() {
                 high = middle;
             } else {
                 low = middle;
-                product = candidate;
             }
         }
         *digit = low;
+        multiply_by_digit(divisor, low, &mut product);
         remainder = subtract_digits(&remainder, &product);
     }
     trim_digits(&mut quotient);
@@ -447,18 +467,13 @@ impl From<u32> for Integer {
 }
 
 impl From<u64> for Integer {
-    fn from(mut value: u64) -> Self {
+    fn from(value: u64) -> Self {
         if let Ok(small) = i64::try_from(value) {
             return Self::from(small);
         }
-        let mut digits = Vec::with_capacity(3);
-        while value != 0 {
-            digits.push((value % BASE) as u32);
-            value /= BASE;
-        }
         Self(Repr::Large {
             negative: false,
-            digits: Arc::new(digits),
+            digits: Arc::new(digits_from_u64(value)),
         })
     }
 }
@@ -552,10 +567,10 @@ impl Mul for &Integer {
     type Output = Integer;
 
     fn mul(self, other: Self) -> Integer {
-        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &other.0) {
-            if let Some(value) = left.checked_mul(*right) {
-                return value.into();
-            }
+        if let (Repr::Small(left), Repr::Small(right)) = (&self.0, &other.0)
+            && let Some(value) = left.checked_mul(*right)
+        {
+            return value.into();
         }
         let (left_negative, left) = self.signed_digits();
         let (right_negative, right) = other.signed_digits();
@@ -570,10 +585,10 @@ impl Neg for &Integer {
     type Output = Integer;
 
     fn neg(self) -> Integer {
-        if let Repr::Small(value) = self.0 {
-            if let Some(value) = value.checked_neg() {
-                return value.into();
-            }
+        if let Repr::Small(value) = self.0
+            && let Some(value) = value.checked_neg()
+        {
+            return value.into();
         }
         let (negative, digits) = self.signed_digits();
         Integer::from_parts(!negative, digits.into_owned())
