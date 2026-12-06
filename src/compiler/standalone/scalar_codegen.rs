@@ -24,27 +24,23 @@ pub(super) fn generate(
     let mut bodies = BTreeMap::new();
     let mut entries = BTreeSet::new();
     let mut predicates = BTreeSet::new();
-    let mut source = String::from("\nmod direct_scalar {\nuse super::{Datum, Integer};\n");
+    let mut source = String::from(
+        "\nmod direct_scalar {\nuse super::{Datum, Integer, primitive_support, fail_no_matching_clause};\n",
+    );
     for (unit, kind) in certify::functions(units, checked, &calls) {
         let Some(body) = Body::generate(units, &calls, unit, kind) else {
-            continue;
+            return (String::new(), BTreeSet::new(), BTreeSet::new());
         };
-        let helpers: Option<Vec<_>> = body
-            .helpers
-            .iter()
-            .filter(|helper| !bodies.contains_key(*helper))
-            .map(|&helper| {
-                // Certification independently checks bundled Boolean reversal
-                // with helper calls disabled.
-                let body = Body::generate(units, &calls, helper, ScalarResult::Boolean)?;
-                body.helpers.is_empty().then_some((helper, body.source))
-            })
-            .collect();
-        let Some(helpers) = helpers else {
-            continue;
-        };
-        bodies.extend(helpers);
         bodies.insert(unit, body.source);
+        let Statement::Function { parameters, .. } = &units[unit].statement else {
+            unreachable!()
+        };
+        if !parameters
+            .iter()
+            .all(|p| certify::scalar_type(&p.ty) == Some(ScalarResult::Integer))
+        {
+            continue;
+        }
         entry(&mut source, unit, kind, body.arity);
         entries.insert(unit);
         if kind == ScalarResult::Boolean && body.arity == 2 {
@@ -84,7 +80,6 @@ fn entry(source: &mut String, unit: usize, kind: ScalarResult, arity: usize) {
 struct Body {
     source: String,
     arity: usize,
-    helpers: BTreeSet<usize>,
 }
 
 struct Emitter<'a> {
@@ -94,7 +89,6 @@ struct Emitter<'a> {
     arity: usize,
     temporary: usize,
     loops: bool,
-    helpers: BTreeSet<usize>,
 }
 
 impl Body {
@@ -120,7 +114,6 @@ impl Body {
             arity,
             temporary: 0,
             loops: false,
-            helpers: BTreeSet::new(),
         };
         let mut locals = Locals::new();
         let signatures = parameters
@@ -137,7 +130,7 @@ impl Body {
             "Integer" => "arg0.clone()",
             _ => "arg0",
         };
-        let body = emitter.branches(clauses, subject, &locals, true)?;
+        let body = emitter.branches(clauses, subject, &locals, true, None)?;
         let mutable = if emitter.loops { "mut " } else { "" };
         let declarations: Vec<_> = signatures
             .iter()
@@ -153,11 +146,7 @@ impl Body {
             "pub(super) fn scalar_{unit}({}) -> {result} {{\n{body}\n}}\n",
             declarations.join(", "),
         );
-        Some(Self {
-            source,
-            arity,
-            helpers: emitter.helpers,
-        })
+        Some(Self { source, arity })
     }
 }
 
@@ -174,6 +163,7 @@ impl Emitter<'_> {
         subject: &str,
         locals: &Locals,
         tail: bool,
+        failure: Option<usize>,
     ) -> Option<String> {
         if let [clause] = clauses
             && matches!(clause.pattern.kind, PatternKind::Wildcard)
@@ -181,6 +171,7 @@ impl Emitter<'_> {
             return self.expression(&clause.body, locals, tail);
         }
         let mut source = format!("match {subject} {{\n");
+        let mut truth_seen = [false; 2];
         for clause in clauses {
             let mut frame = locals.clone();
             let (pattern, exhaustive) = match &clause.pattern.kind {
@@ -198,15 +189,22 @@ impl Emitter<'_> {
                     )
                 }
                 PatternKind::Constructor(name, fields) if fields.is_empty() => {
-                    (certify::truth(name)?.to_string(), false)
+                    let condition = certify::truth(name)?;
+                    truth_seen[usize::from(condition)] = true;
+                    (condition.to_string(), false)
                 }
                 _ => return None,
             };
             let body = self.expression(&clause.body, &frame, tail)?;
             writeln!(source, "{pattern} => {{\n{body}\n}},").unwrap();
             if exhaustive {
-                break;
+                source.push('}');
+                return Some(source);
             }
+        }
+        if truth_seen != [true; 2] {
+            let site = failure?;
+            writeln!(source, "_ => fail_no_matching_clause({site}),").unwrap();
         }
         source.push('}');
         Some(source)
@@ -229,7 +227,13 @@ impl Emitter<'_> {
             ExpressionKind::Match { scrutinee, clauses } => {
                 let value = self.expression(scrutinee, locals, false)?;
                 let local = self.temporary();
-                let body = self.branches(clauses, &local, locals, tail)?;
+                let body = self.branches(
+                    clauses,
+                    &local,
+                    locals,
+                    tail,
+                    Some(expression.annotation.span.start),
+                )?;
                 Some(format!("{{\nlet {local} = {value};\n{body}\n}}"))
             }
             ExpressionKind::Sequence(first, second) => {
@@ -296,6 +300,9 @@ impl Emitter<'_> {
                 match name.to_string().as_str() {
                     "toplam" => format!("&{left} + &{right}"),
                     "fark" => format!("&{left} - &{right}"),
+                    "çarpım" => format!("&{left} * &{right}"),
+                    "bölüm" => format!("primitive_support::integer_div(&{left}, &{right})"),
+                    "kalan" => format!("primitive_support::integer_mod(&{left}, &{right})"),
                     "eşitlik" => format!("{left} == {right}"),
                     "küçüklük" => format!("{left} < {right}"),
                     "küçük-eşitlik" => format!("{left} <= {right}"),
@@ -315,9 +322,8 @@ impl Emitter<'_> {
                     args.join(", "),
                 )
             }
-            (Statement::Function { .. }, [argument]) if unit != self.unit => {
-                self.helpers.insert(unit);
-                format!("scalar_{unit}({argument})")
+            (Statement::Function { .. }, args) if unit != self.unit => {
+                format!("scalar_{unit}({})", args.join(", "))
             }
             _ => return None,
         };

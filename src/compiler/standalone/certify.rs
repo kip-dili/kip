@@ -1,5 +1,6 @@
 //! Check that scalar typed bodies make the same choices as native dispatch.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -35,14 +36,10 @@ pub(super) fn functions(
             let Statement::Function { parameters, .. } = &source.statement else {
                 return None;
             };
-            if parameters.is_empty()
-                || !parameters
-                    .iter()
-                    .all(|p| scalar_type(&p.ty) == Some(Integer))
-            {
+            if parameters.is_empty() || !parameters.iter().all(|p| scalar_type(&p.ty).is_some()) {
                 return None;
             }
-            Some((unit, proof.function(unit, true)?))
+            Some((unit, proof.function(unit)?))
         })
         .collect()
 }
@@ -61,13 +58,13 @@ struct Proof<'a> {
     definitions: HashMap<&'a Identifier, Vec<Definition<'a>>>,
     values: HashSet<&'a Identifier>,
     boolean: Option<usize>,
+    functions: RefCell<HashMap<usize, Option<ScalarResult>>>,
 }
 
 #[derive(Clone, Copy)]
 struct Context {
     unit: usize,
     result: ScalarResult,
-    allow_not: bool,
 }
 
 impl<'a> Proof<'a> {
@@ -144,10 +141,22 @@ impl<'a> Proof<'a> {
             definitions,
             values,
             boolean,
+            functions: RefCell::new(HashMap::new()),
         }
     }
 
-    fn function(&self, unit: usize, allow_not: bool) -> Option<ScalarResult> {
+    fn function(&self, unit: usize) -> Option<ScalarResult> {
+        if let Some(checked) = self.functions.borrow().get(&unit) {
+            return *checked;
+        }
+        // A dependency revisiting a function already under proof is a cycle.
+        self.functions.borrow_mut().insert(unit, None);
+        let result = self.function_body(unit);
+        self.functions.borrow_mut().insert(unit, result);
+        result
+    }
+
+    fn function_body(&self, unit: usize) -> Option<ScalarResult> {
         let Statement::Function {
             parameters,
             result,
@@ -179,12 +188,8 @@ impl<'a> Proof<'a> {
                 return None;
             }
         }
-        let context = Context {
-            unit,
-            result,
-            allow_not,
-        };
-        (self.clauses(clauses, subject, &locals, context, true)? == result).then_some(result)
+        let context = Context { unit, result };
+        (self.clauses(clauses, subject, &locals, context, true, false)? == result).then_some(result)
     }
 
     fn clauses(
@@ -194,6 +199,7 @@ impl<'a> Proof<'a> {
         locals: &Locals,
         context: Context,
         tail: bool,
+        has_error_branch: bool,
     ) -> Option<ScalarResult> {
         let mut result = None;
         let mut truth_seen = [false; 2];
@@ -223,7 +229,9 @@ impl<'a> Proof<'a> {
                 return result;
             }
         }
-        (truth_seen == [true; 2]).then_some(result).flatten()
+        (has_error_branch || truth_seen == [true; 2])
+            .then_some(result)
+            .flatten()
     }
 
     fn expression(
@@ -257,7 +265,7 @@ impl<'a> Proof<'a> {
             }
             ExpressionKind::Match { scrutinee, clauses } => {
                 let subject = self.expression(scrutinee, locals, context, false)?;
-                self.clauses(clauses, subject, locals, context, tail)
+                self.clauses(clauses, subject, locals, context, tail, true)
             }
             _ => None,
         }
@@ -309,7 +317,7 @@ impl<'a> Proof<'a> {
             }
             Statement::PrimitiveFunction { .. } if shapes.as_slice() == [Integer, Integer] => {
                 match name.to_string().as_str() {
-                    "toplam" | "fark" => Integer,
+                    "toplam" | "fark" | "çarpım" | "bölüm" | "kalan" => Integer,
                     "eşitlik" | "küçüklük" | "küçük-eşitlik" | "büyüklük" | "büyük-eşitlik" =>
                     {
                         self.boolean?;
@@ -319,17 +327,16 @@ impl<'a> Proof<'a> {
                 }
             }
             Statement::Function { .. } if *unit == context.unit && tail => context.result,
-            Statement::Function { parameters, .. }
-                if context.allow_not
-                    && shapes.as_slice() == [Boolean]
-                    && plain(name, "ters")
-                    && bundled(self.units[*unit], "temel/doğruluk.kip")
-                    && matches!(parameters.as_slice(), [p] if scalar_type(&p.ty) == Some(Boolean)) =>
-            {
-                if self.function(*unit, false)? != Boolean {
+            Statement::Function { parameters, .. } if *unit != context.unit => {
+                if parameters.len() != shapes.len() {
                     return None;
                 }
-                Boolean
+                for (parameter, slot) in parameters.iter().zip(order) {
+                    if scalar_type(&parameter.ty)? != shapes[(*slot)?] {
+                        return None;
+                    }
+                }
+                self.function(*unit)?
             }
             _ => return None,
         };
