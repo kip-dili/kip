@@ -126,22 +126,21 @@ function tokenizeNonString(text: string): KipToken[] {
 function typeWordIndices(tokens: KipToken[]): Set<number> {
   const indices = new Set<number>();
 
+  let typeStart = -1;
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i].kind !== "word" || tokens[i].token !== "Bir") {
+    const token = tokens[i];
+    if (token.kind !== "word") {
       continue;
     }
-    for (let j = i + 1; j < tokens.length; j += 1) {
-      if (
-        tokens[j].kind === "word" &&
-        (tokens[j].token === "ya" || tokens[j].token === "olsun")
-      ) {
-        for (let k = i + 1; k < j; k += 1) {
-          if (tokens[k].kind === "word") {
-            indices.add(k);
-          }
+    if (token.token === "Bir" && typeStart === -1) {
+      typeStart = i + 1;
+    } else if (typeStart !== -1 && (token.token === "ya" || token.token === "olsun")) {
+      for (let j = typeStart; j < i; j += 1) {
+        if (tokens[j].kind === "word") {
+          indices.add(j);
         }
-        break;
       }
+      typeStart = -1;
     }
   }
 
@@ -207,14 +206,15 @@ function typeWordIndices(tokens: KipToken[]): Set<number> {
     }
   }
 
+  let firstUnmarkedWord = 0;
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i].kind !== "word" || tokens[i].token !== "olarak") {
-      continue;
-    }
-    let j = i - 1;
-    while (j >= 0 && tokens[j].kind === "word") {
-      indices.add(j);
-      j -= 1;
+    if (tokens[i].kind !== "word") {
+      firstUnmarkedWord = i + 1;
+    } else if (tokens[i].token === "olarak") {
+      for (let j = firstUnmarkedWord; j < i; j += 1) {
+        indices.add(j);
+      }
+      firstUnmarkedWord = i;
     }
   }
 
