@@ -65,6 +65,33 @@ enum Direction {
 #[derive(Default)]
 pub(crate) struct TraversalScratch {
     active: Vec<Visit>,
+    dead: DeadPaths,
+}
+
+#[derive(Default)]
+struct DeadPaths {
+    positions: Vec<u64>,
+    touched: Vec<usize>,
+}
+
+impl DeadPaths {
+    fn contains(&self, state: usize, token: usize) -> bool {
+        self.positions[state] & (1u64 << token) != 0
+    }
+
+    fn insert(&mut self, state: usize, token: usize) {
+        let positions = &mut self.positions[state];
+        if *positions == 0 {
+            self.touched.push(state);
+        }
+        *positions |= 1u64 << token;
+    }
+
+    fn clear(&mut self) {
+        for state in self.touched.drain(..) {
+            self.positions[state] = 0;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -87,11 +114,11 @@ impl Visit {
 
 impl TraversalScratch {
     pub(crate) fn analyze(&mut self, dictionary: &Morphology, surface: &str) -> Vec<String> {
-        dictionary.apply(surface, Direction::Up, &mut self.active)
+        dictionary.apply::<false>(surface, Direction::Up, self)
     }
 
     pub(crate) fn generate(&mut self, dictionary: &Morphology, analysis: &str) -> Vec<String> {
-        dictionary.apply(analysis, Direction::Down, &mut self.active)
+        dictionary.apply::<true>(analysis, Direction::Down, self)
     }
 }
 
@@ -202,16 +229,28 @@ impl Morphology {
         tokens
     }
 
-    fn apply(&self, input: &str, direction: Direction, active: &mut Vec<Visit>) -> Vec<String> {
+    fn apply<const MEMOIZE: bool>(
+        &self,
+        input: &str,
+        direction: Direction,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<String> {
         struct Frame<'a> {
             state: usize,
             token: usize,
             arcs: ArcCursor<'a>,
             restore_length: usize,
             previous_visit: Visit,
+            entered_at: u8,
+            blocked: bool,
         }
 
         let tokens = self.tokenize(input);
+        let TraversalScratch { active, dead } = scratch;
+        let memoize = MEMOIZE && tokens.len() < 64;
+        if memoize {
+            dead.positions.resize(self.states.len(), 0);
+        }
         let mut results = Vec::new();
         let mut output = String::with_capacity(input.len());
         // Input only advances along a path, so the latest visit to a state
@@ -224,6 +263,8 @@ impl Morphology {
             arcs: self.arc_cursor(0, tokens.first().map(|(id, _)| *id), direction),
             restore_length: 0,
             previous_visit: Visit::default(),
+            entered_at: 0,
+            blocked: false,
         }];
         if self.states[0].accepts && tokens.is_empty() {
             results.push(String::new());
@@ -232,7 +273,19 @@ impl Morphology {
             let Some(arc_number) = frame.arcs.next() else {
                 active[frame.state] = frame.previous_visit;
                 output.truncate(frame.restore_length);
+                let blocked = frame.blocked;
+                // If no cycle was cut off, the exhausted subtree cannot
+                // reach acceptance under any traversal history.
+                if memoize && !blocked && usize::from(frame.entered_at) == results.len() {
+                    dead.insert(frame.state, frame.token);
+                }
                 stack.pop();
+                if memoize
+                    && blocked
+                    && let Some(parent) = stack.last_mut()
+                {
+                    parent.blocked = true;
+                }
                 continue;
             };
 
@@ -250,8 +303,14 @@ impl Morphology {
             };
             let next_token = frame.token + consumed;
             let destination = arc.target as usize;
+            if memoize && dead.contains(destination, next_token) {
+                continue;
+            }
             let previous_visit = active[destination];
             let Some(visit) = previous_visit.enter(next_token) else {
+                if memoize {
+                    frame.blocked = true;
+                }
                 continue;
             };
             active[destination] = visit;
@@ -267,6 +326,7 @@ impl Morphology {
                 }
                 symbol => output.push_str(&self.alphabet[usize::from(symbol)]),
             }
+            let entered_at = results.len() as u8;
             if next_token == tokens.len() && self.states[destination].accepts {
                 results.push(output.clone());
                 if results.len() == RESULT_LIMIT {
@@ -289,7 +349,12 @@ impl Morphology {
                 ),
                 restore_length,
                 previous_visit,
+                entered_at,
+                blocked: false,
             });
+        }
+        if memoize {
+            dead.clear();
         }
         results
     }
