@@ -7,7 +7,16 @@ const character = Symbol("character");
 const set = Symbol("set");
 const dictionary = Symbol("dictionary");
 
-const construct = (name, type, fields = []) => ({ [data]: true, name, type, fields });
+const NOMINATIVE = 0;
+const DATIVE = 2;
+const GENITIVE = 5;
+const INSTRUMENTAL = 6;
+const noCases = [];
+const consCases = [GENITIVE, DATIVE];
+const finalConsCases = [GENITIVE, NOMINATIVE];
+const pairCases = [INSTRUMENTAL, NOMINATIVE];
+
+const construct = (name, type, fields = [], cases = noCases) => ({ [data]: true, name, type, fields, cases });
 const boolean = value => construct(value ? "doğru" : "yanlış", "doğruluk");
 const optional = value => value === undefined
     ? construct("yokluk", "olasılık")
@@ -15,7 +24,8 @@ const optional = value => value === undefined
 const unit = () => construct("bitimlik", "bitim");
 const char = value => ({ [character]: value });
 const list = items => items.reduceRight(
-    (tail, item) => construct("eki", "liste", [item, tail]),
+    (tail, item, index) => construct("eki", "liste", [item, tail],
+        index === items.length - 1 ? finalConsCases : consCases),
     construct("boş", "liste"),
 );
 
@@ -52,12 +62,49 @@ function matchesType(type, value) {
     return true;
 }
 
-function arrange(parameters, args) {
-    if (parameters.length === args.length && parameters.every(([, expected, type], index) => {
-        const [value, [written]] = args[index];
-        return expected === written && matchesType(type, value);
-    })) {
-        return { score: 0, ordered: args.map(([value]) => value) };
+// Match all primary cases in declaration order. An unmatched slot can use
+// the first unused nominative argument, with the same penalty as Rust.
+function orderByPrimary(cases, args, writtenCase, compatible) {
+    const remaining = args.slice();
+    const ordered = [];
+    let score = 0;
+    for (const [domain, expected] of cases.entries()) {
+        let index = remaining.findIndex(arg => writtenCase(arg) === expected);
+        if (index < 0) index = remaining.findIndex(arg => writtenCase(arg) === NOMINATIVE);
+        if (index < 0 || compatible?.(domain, remaining[index]) === false) return undefined;
+        const [argument] = remaining.splice(index, 1);
+        score += Number(writtenCase(argument) !== expected);
+        ordered.push(argument);
+    }
+    return { score, ordered };
+}
+
+function arrange(definition, args) {
+    const { parameters } = definition;
+    if (parameters.length === args.length) {
+        if (parameters.every(([, expected, type], index) => {
+            const [value, [written]] = args[index];
+            return expected === written && matchesType(type, value);
+        })) return { score: 0, ordered: args.map(([value]) => value) };
+
+        // Without spare nominatives, a successful primary ordering would
+        // choose the same arguments at score zero as the general pass.
+        let nominatives = 0;
+        for (let index = 0; index < args.length; index++) {
+            if (args[index][1][0] === NOMINATIVE) nominatives++;
+            if (nominatives > definition.nominatives) break;
+        }
+        if (nominatives > definition.nominatives) {
+            const primary = orderByPrimary(
+                definition.cases,
+                args,
+                ([, [written]]) => written,
+                (domain, [value]) => matchesType(parameters[domain][2], value),
+            );
+            if (primary !== undefined) {
+                return { score: primary.score, ordered: primary.ordered.map(([value]) => value) };
+            }
+        }
     }
     const available = args.slice();
     const ordered = [];
@@ -72,8 +119,8 @@ function arrange(parameters, args) {
             let penalty;
             if (expected === written) penalty = 0;
             else if (forms.includes(expected)) penalty = 2;
-            else if (forms.includes(0) || expected === 8 && written === 1 || expected === 1 && written === 8) penalty = 3;
-            else if (flexible && !(expected === 6 && written === 5)) penalty = 4;
+            else if (forms.includes(NOMINATIVE) || expected === 8 && written === 1 || expected === 1 && written === 8) penalty = 3;
+            else if (flexible && !(expected === INSTRUMENTAL && written === GENITIVE)) penalty = 4;
             else continue;
             if (penalty < bestPenalty) {
                 best = index;
@@ -96,6 +143,20 @@ function equal(left, right) {
     return left?.[character] !== undefined && left[character] === right?.[character];
 }
 
+function isLiteral(value) {
+    const type = typeof value;
+    return type === "bigint" || type === "number" || type === "string"
+        || value?.[character] !== undefined;
+}
+
+// Constructor patterns use the declaration's field order. Prefer the written
+// case, then a nominative field, and keep positional order if neither fits.
+function orderFields(cases, fields) {
+    if (cases.length !== fields.length || fields.length <= 1
+        || cases.every((expected, index) => fields[index][1] === expected)) return fields;
+    return orderByPrimary(cases, fields, ([, written]) => written)?.ordered ?? fields;
+}
+
 function match(pattern, value, scope) {
     switch (pattern[0]) {
         case 0: return true;
@@ -106,12 +167,8 @@ function match(pattern, value, scope) {
         case 3: {
             const [, name, fields] = pattern;
             if (!value?.[data] || value.name !== name || fields.length !== value.fields.length) return false;
-            const cases = name === "eki" ? [5, 2] : name === "ikilisi" ? [6, 0] : [];
-            const paired = cases.length === fields.length
-                ? arrange(cases.map(expected => [null, expected, null]), fields.map(([pat, argCase]) => [pat, [argCase]]))
-                : null;
-            const patterns = paired?.ordered ?? fields.map(([pattern]) => pattern);
-            return patterns.every((pattern, index) => match(pattern, value.fields[index], scope));
+            return orderFields(value.cases, fields).every(([field], index) =>
+                match(field, value.fields[index], scope));
         }
         case 4: {
             for (const part of pattern[1]) {
@@ -140,6 +197,15 @@ function divFloor(left, right) {
     return (left < 0n) !== (right < 0n) && left % right !== 0n ? truncated - 1n : truncated;
 }
 
+const trimNumber = value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
+function parseDecimal(value) {
+    const input = trimNumber(value);
+    if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?$/iu.test(input)
+        && !/^[+-]?(?:nan|inf(?:inity)?)$/iu.test(input)) return undefined;
+    return Number(input.replace(/inf(?:inity)?$/iu, "Infinity"));
+}
+
 export async function createRuntime(entry) {
     const node = typeof process !== "undefined" && Boolean(process.versions?.node);
     const fs = node ? await import("node:fs") : null;
@@ -147,8 +213,10 @@ export async function createRuntime(entry) {
     const definitions = new Map();
     const globals = new Map();
     const options = { file: null, globals, list, char };
-    let readline;
-    let pipedInput;
+    let stdin;
+    let inputChunk = new Uint8Array();
+    let inputOffset = 0;
+    const inputDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     let seed = node && process.env.KIP_RANDOM_SEED !== undefined
         ? Number(process.env.KIP_RANDOM_SEED) >>> 0
         : typeof globalThis.__kip_random_seed === "number" ? globalThis.__kip_random_seed >>> 0 : undefined;
@@ -158,16 +226,23 @@ export async function createRuntime(entry) {
             if (typeof globalThis.__kip_read_line === "function") return await globalThis.__kip_read_line();
             return globalThis.prompt?.("Input:") ?? "";
         }
-        if (!process.stdin.isTTY) {
-            pipedInput ??= fs.readFileSync(0, "utf8").split("\n").values();
-            return pipedInput.next().value ?? "";
+        stdin ??= process.stdin[Symbol.asyncIterator]();
+        const parts = [];
+        for (;;) {
+            if (inputOffset === inputChunk.length) {
+                const { done, value } = await stdin.next();
+                if (done) break;
+                inputChunk = value;
+                inputOffset = 0;
+            }
+            const newline = inputChunk.indexOf(0x0a, inputOffset);
+            const last = newline < 0 ? inputChunk.length : newline;
+            parts.push(inputChunk.subarray(inputOffset, last));
+            inputOffset = newline < 0 ? last : last + 1;
+            if (newline >= 0) break;
         }
-        if (readline === undefined) {
-            const { createInterface } = await import("node:readline");
-            const source = createInterface({ input: process.stdin, crlfDelay: Infinity });
-            readline = { source, lines: source[Symbol.asyncIterator]() };
-        }
-        return (await readline.lines.next()).value ?? "";
+        // Decode a complete line so split UTF-8 sequences survive chunk boundaries.
+        return inputDecoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts));
     }
 
     function readFile(name) {
@@ -232,14 +307,18 @@ export async function createRuntime(entry) {
             case "kalan": return typeof a === "bigint"
                 ? b === 0n ? 0n : a - divFloor(a, b) * b
                 : b === 0 ? 0 : a - Math.floor(a / b) * b;
-            case "eşitlik": return boolean(equal(a, b));
+            case "eşitlik":
+                if (!isLiteral(a) || !isLiteral(b)) {
+                    throw new TypeError("Invalid operands for Kip primitive: eşitlik");
+                }
+                return boolean(equal(a, b));
             case "küçüklük": return boolean(a < b);
             case "büyüklük": return boolean(a > b);
             case "küçük-eşitlik": return boolean(a <= b);
             case "büyük-eşitlik": return boolean(a >= b);
             case "karekök": return Math.sqrt(a);
-            case "taban": return BigInt(Math.floor(a));
-            case "tavan": return BigInt(Math.ceil(a));
+            case "taban": return Number.isFinite(a) ? BigInt(Math.floor(a)) : 0n;
+            case "tavan": return Number.isFinite(a) ? BigInt(Math.ceil(a)) : 0n;
             case "uzunluk": return BigInt([...a].length);
             case "ters": return [...a].reverse().join("");
             case "son": return optional(a ? char([...a].at(-1)) : undefined);
@@ -259,13 +338,16 @@ export async function createRuntime(entry) {
             case "kelimeler": return list(a.trim() ? a.trim().split(/\s+/u) : []);
             case "büyük-hal": return a.toUpperCase();
             case "küçük-hal": return a.toLowerCase();
-            case "tam-sayı-hal": return a?.[character] !== undefined
-                ? BigInt(a[character].codePointAt(0))
-                : optional(/^-?\d+$/u.test(a.trim()) ? BigInt(a.trim()) : undefined);
+            case "tam-sayı-hal": {
+                if (a?.[character] !== undefined) return BigInt(a[character].codePointAt(0));
+                const input = trimNumber(a);
+                return optional(/^[+-]?[0-9][0-9_]*$/u.test(input)
+                    ? BigInt(input.replaceAll("_", ""))
+                    : undefined);
+            }
             case "ondalık-sayı-hal": {
                 if (typeof a === "bigint") return Number(a);
-                const input = a.trim();
-                return optional(input !== "" && !Number.isNaN(Number(input)) ? Number(input) : undefined);
+                return optional(parseDecimal(a));
             }
             case "karakter-hal":
                 return optional(a >= 0n && a <= 0x10ffffn && !(a >= 0xd800n && a <= 0xdfffn)
@@ -301,7 +383,7 @@ export async function createRuntime(entry) {
             }
             case "liste-hal":
                 return a[set] ? list([...a[set]].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, v]) => v))
-                    : list([...a[dictionary].values()].map(fields => construct("ikilisi", "çift", fields)));
+                    : list([...a[dictionary].values()].map(fields => construct("ikilisi", "çift", fields, pairCases)));
             default: throw new TypeError(`Unknown Kip primitive: ${name}`);
         }
     }
@@ -310,7 +392,9 @@ export async function createRuntime(entry) {
         if (!definitions.has(name)) definitions.set(name, []);
         const overloads = definitions.get(name);
         const firstUser = definition.primitive ? 0 : overloads.findIndex(item => !item.primitive);
-        overloads.splice(firstUser < 0 ? overloads.length : firstUser, 0, { name, ...definition });
+        const cases = definition.parameters.map(([, expected]) => expected);
+        const nominatives = cases.filter(case_ => case_ === NOMINATIVE).length;
+        overloads.splice(firstUser < 0 ? overloads.length : firstUser, 0, { name, ...definition, cases, nominatives });
     }
 
     function resolve(scope, names) {
@@ -339,7 +423,7 @@ export async function createRuntime(entry) {
         const partial = [];
         for (const definition of value.overloads) {
             if (definition.parameters.length < applied.length) continue;
-            let ordered = arrange(definition.parameters, applied);
+            let ordered = arrange(definition, applied);
             if (ordered === undefined && definition.type !== undefined
                 && definition.parameters.length === applied.length
                 && definition.parameters.every(([, , type], index) => matchesType(type, applied[index][0]))) {
@@ -366,7 +450,7 @@ export async function createRuntime(entry) {
             const { definition, args } = value;
             const { name, parameters } = definition;
             if (definition.primitive) return await primitive(name, args);
-            if (definition.type !== undefined) return construct(name, definition.type, args);
+            if (definition.type !== undefined) return construct(name, definition.type, args, definition.cases);
             const environment = new Map(parameters.map(([name], index) => [name, args[index]]));
             environment.set(activeDefinition, definition);
             value = await definition.body(environment);
@@ -398,7 +482,7 @@ export async function createRuntime(entry) {
             return next(name === null ? scope : new Map(scope).set(name, value));
         },
         bindingError() { throw new TypeError("Kip binding requires a continuation"); },
-        close() { readline?.source.close(); },
+        close() { return stdin?.return(); },
     });
     return options;
 }

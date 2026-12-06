@@ -19,7 +19,7 @@ pub fn javascript(statements: &[SourceStatement], entry: &str) -> String {
     let mut output = RUNTIME.to_owned();
     writeln!(output, "\nconst k = await createRuntime({});", json!(entry)).unwrap();
     emit_statements(&mut output, statements);
-    output.push_str("k.close();\n");
+    output.push_str("await k.close();\n");
     output
 }
 
@@ -41,7 +41,7 @@ pub fn javascript_modules(
         writeln!(initialize, "await module{index}(k);").unwrap();
     }
     main.push_str(&initialize);
-    main.push_str("k.close();\n");
+    main.push_str("await k.close();\n");
     fs::write(destination.join("entry.mjs"), main)
 }
 
