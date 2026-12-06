@@ -241,8 +241,8 @@ function parseDecimal(value) {
 
 export async function createRuntime(entry) {
     const node = typeof process !== "undefined" && Boolean(process.versions?.node);
-    const fs = node ? await import("node:fs") : null;
-    const path = node ? await import("node:path") : null;
+    const fs = node ? process.getBuiltinModule?.("fs") ?? await import("node:fs") : null;
+    const path = node ? process.getBuiltinModule?.("path") ?? await import("node:path") : null;
     const definitions = new Map();
     const globals = new Map();
     const options = { file: null, globals, list, char };
