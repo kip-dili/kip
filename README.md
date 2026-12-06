@@ -210,6 +210,20 @@ cargo run --release --bin kip-playground -- --codegen js path/to/file.kip
 The `js-modules` target writes `runtime.mjs`, numbered modules for the
 compiled source, and `entry.mjs` to initialize and run them in order.
 
+### Formatting
+
+`kip fmt` formats Kip source in place. Run it with no files to format stdin
+to stdout, or use `--check` to report files that need formatting.
+
+```bash
+kip fmt program.kip
+kip fmt --check program.kip
+```
+
+The command and language server use the same fixed style. The formatter
+normalizes spacing and indentation while preserving line grouping, comments,
+literal spellings, and case-marked identifiers.
+
 ### Native Compiler
 
 `kip compile` compiles Kip source to an x86-64 Linux executable. It loads the

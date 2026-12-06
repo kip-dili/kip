@@ -77,10 +77,25 @@ pub fn tokenize(source: &str) -> Result<Vec<Token<'_>>, LexError> {
 }
 
 pub(crate) fn tokenize_prefix(source: &str) -> (Vec<Token<'_>>, Option<LexError>) {
+    scan_tokens(source, |_| {})
+}
+
+pub(crate) fn tokenize_with_comments(
+    source: &str,
+) -> Result<(Vec<Token<'_>>, Vec<Span>), LexError> {
+    let mut comments = Vec::new();
+    let (tokens, error) = scan_tokens(source, |comment| comments.push(comment));
+    match error {
+        Some(error) => Err(error),
+        None => Ok((tokens, comments)),
+    }
+}
+
+fn scan_tokens(source: &str, mut comment: impl FnMut(Span)) -> (Vec<Token<'_>>, Option<LexError>) {
     let mut lexer = Lexer { source, offset: 0 };
     let mut tokens = Vec::new();
     loop {
-        let token = match lexer.next() {
+        let token = match lexer.next(&mut comment) {
             Ok(token) => token,
             Err(error) => return (tokens, Some(error)),
         };
@@ -125,7 +140,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn skip_trivia(&mut self) -> Result<(), LexError> {
+    fn skip_trivia(&mut self, comment: &mut impl FnMut(Span)) -> Result<(), LexError> {
         loop {
             self.scan(char::is_whitespace);
             if !self.rest().starts_with("(*") {
@@ -150,11 +165,12 @@ impl<'a> Lexer<'a> {
                     self.offset += 1;
                 }
             }
+            comment(Span::new(start, self.offset));
         }
     }
 
-    fn next(&mut self) -> Result<Token<'a>, LexError> {
-        self.skip_trivia()?;
+    fn next(&mut self, comment: &mut impl FnMut(Span)) -> Result<Token<'a>, LexError> {
+        self.skip_trivia(comment)?;
         let start = self.offset;
         let kind = match self.bump() {
             None => TokenKind::End,

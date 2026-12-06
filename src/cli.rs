@@ -35,13 +35,18 @@ struct Options {
 
 pub fn main(playground: bool) -> ExitCode {
     let mut arguments = env::args_os().skip(1).peekable();
-    if !playground
-        && arguments
-            .peek()
-            .is_some_and(|argument| argument == "compile")
-    {
-        arguments.next();
-        return compile_command(arguments);
+    if !playground {
+        match arguments.peek().and_then(|argument| argument.to_str()) {
+            Some("compile") => {
+                arguments.next();
+                return compile_command(arguments);
+            }
+            Some("fmt") => {
+                arguments.next();
+                return crate::formatter::main(arguments);
+            }
+            _ => (),
+        }
     }
     let options = match options(
         playground,
@@ -176,6 +181,7 @@ fn options(
                 );
                 if !playground {
                     println!("  kip compile [OPTIONS] FILE");
+                    println!("  kip fmt [--check] [FILE...]");
                 }
                 return Ok(None);
             }

@@ -13,8 +13,9 @@ use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 
 use crate::engine::{BUILTIN_ROOT, Engine, ErrorKind};
+use crate::formatter;
 use crate::parser::ParseContext;
-use crate::source::{LineIndex, Position, Span, format_document};
+use crate::source::{LineIndex, Position, Span};
 use crate::typecheck::{Checker, TypeErrorKind};
 
 use index::Index;
@@ -419,14 +420,15 @@ impl Server {
                 )
             }
             "textDocument/formatting" => {
-                let formatted = format_document(&document.text);
-                if document.text == formatted {
-                    json!([])
-                } else {
+                if let Ok(formatted) = formatter::format(&document.text)
+                    && document.text != formatted
+                {
                     json!([{
                         "range": range(document, Span::new(0, document.text.len())),
                         "newText": formatted
                     }])
+                } else {
+                    json!([])
                 }
             }
             _ => return Response::new_err(request.id, -32601, "Method not found".into()),

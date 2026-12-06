@@ -1,4 +1,7 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fmt, path::Path};
 
 #[cfg(kip_frontend)]
@@ -35,18 +38,23 @@ pub(crate) fn display_location(
 ) -> fmt::Result {
     write!(f, "{}", path.display())?;
     if let Some((source, span)) = location {
-        let prefix = &source[..source.floor_char_boundary(span.start.min(source.len()))];
-        let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
-        let column = prefix
-            .rsplit('\n')
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .count()
-            + 1;
+        let (line, column) = line_column(source, span.start);
         write!(f, ":{line}:{column}")?;
     }
     f.write_str(": ")
+}
+
+pub(crate) fn line_column(source: &str, offset: usize) -> (usize, usize) {
+    let prefix = &source[..source.floor_char_boundary(offset.min(source.len()))];
+    let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    (line, column)
 }
 
 impl Span {
@@ -128,11 +136,24 @@ impl LineIndex {
     }
 }
 
-pub fn format_document(source: &str) -> String {
-    let mut formatted = String::with_capacity(source.len() + 1);
-    for line in source.split_terminator('\n') {
-        formatted.push_str(line.trim_end());
-        formatted.push('\n');
+pub(crate) fn write_file_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let suffix = WRITES.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}.{suffix}.tmp", std::process::id()));
+    let mut file = BufWriter::new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?,
+    );
+    let result = write(&mut file).and_then(|()| file.flush());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
     }
-    formatted
+    result
 }
