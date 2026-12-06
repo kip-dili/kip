@@ -1,63 +1,39 @@
 //! Lower primitive calls to typed Rust operations.
-use crate::ast::{Identifier, Parameter, PrimitiveType, TypeKind};
-use crate::typecheck::Term;
 
-use super::{Result, unsupported};
+use super::{Input, Result, unsupported};
 
-pub(super) fn primitive(
-    name: &Identifier,
-    args: &[String],
-    parameters: &[Parameter],
-    _result: &Term,
-    start: impl std::fmt::Display,
-) -> Result<String> {
-    use PrimitiveType::{Character, Float, Integer, String};
+pub(super) fn render(spelling: &str, args: &[String], shapes: &[Input]) -> Result<String> {
+    use Input::{Character, Dictionary, Float, Integer, Set, Text};
 
-    let scalar = |index: usize| match parameters.get(index).map(|parameter| &parameter.ty.kind) {
-        Some(TypeKind::Primitive(ty)) => Some(*ty),
-        _ => None,
-    };
-    let named = |index: usize, spelling: &str| {
-        let kind = parameters.get(index).map(|parameter| &parameter.ty.kind);
-        let kind = match kind {
-            Some(TypeKind::Application(head, _)) => Some(&head.kind),
-            other => other,
-        };
-        matches!(kind, Some(TypeKind::Named(name)) if name.qualifiers.is_empty() && name.name.as_ref() == spelling)
-    };
-
-    let (first, second) = (scalar(0), scalar(1));
+    let (first, second) = (shapes.first().copied(), shapes.get(1).copied());
     let integers = (first, second) == (Some(Integer), Some(Integer));
     let floats = (first, second) == (Some(Float), Some(Float));
     let numbers = integers || floats;
-    let strings = (first, second) == (Some(String), Some(String));
-    let is_string = first == Some(String);
+    let strings = (first, second) == (Some(Text), Some(Text));
+    let is_string = first == Some(Text);
     let is_character = first == Some(Character);
     let is_integer = first == Some(Integer);
     let is_float = first == Some(Float);
-    let is_set = named(0, "küme");
-    let is_dictionary = named(0, "sözlük");
+    let is_set = first == Some(Set);
+    let is_dictionary = first == Some(Dictionary);
     let is_collection = is_set || is_dictionary;
     let source =
         "{ let path = std::path::Path::new(source_file); path.is_absolute().then_some(path) }";
 
-    let spelling = name.to_string();
-    let expression = match (spelling.as_str(), args) {
+    let expression = match (spelling, args) {
         ("yaz", [value]) if is_float => format!(
-            "primitive_support::write_line(primitive_support::show_float({value})).unwrap_or_else(|error| fail_io({start}, error))"
+            "primitive_support::write_line(primitive_support::show_float({value})).unwrap_or_else(|error| fail_io(site, error))"
         ),
-        ("yaz", [value]) if first.is_some() => {
+        ("yaz", [value]) if first.is_some_and(Input::is_scalar) => {
             format!(
-                "primitive_support::write_line({value}).unwrap_or_else(|error| fail_io({start}, error))"
+                "primitive_support::write_line({value}).unwrap_or_else(|error| fail_io(site, error))"
             )
         }
         ("yaz", [path, text]) if strings => {
             format!("primitive_support::write_text({source}, &{path}, &{text})")
         }
         ("oku", []) => {
-            format!(
-                "primitive_support::read_line().unwrap_or_else(|error| fail_io({start}, error))"
-            )
+            "primitive_support::read_line().unwrap_or_else(|error| fail_io(site, error))".into()
         }
         ("oku", [path]) if is_string => format!("primitive_support::read_text({source}, &{path})"),
         ("argüman-oku", []) => "primitive_support::arguments(std::path::Path::new(ENTRY))".into(),
@@ -66,7 +42,7 @@ pub(super) fn primitive(
         }
         ("dur", []) => "()".into(),
         ("sayı-çek", [left, right]) if integers => format!(
-            "primitive_support::random_inclusive(&{left}, &{right}).unwrap_or_else(|error| fail_random({start}, error))"
+            "primitive_support::random_inclusive(&{left}, &{right}).unwrap_or_else(|error| fail_random(site, error))"
         ),
         ("toplam", [left, right]) if integers => format!("&{left} + &{right}"),
         ("fark", [left, right]) if integers => format!("&{left} - &{right}"),
@@ -86,10 +62,14 @@ pub(super) fn primitive(
         ("kalan", [left, right]) if floats => {
             format!("primitive_support::float_mod({left}, {right})")
         }
-        ("eşitlik", [left, right]) if first.is_some() && first == second => {
+        ("eşitlik", [left, right]) if first.is_some_and(Input::is_scalar) && first == second => {
             format!("{left} == {right}")
         }
-        ("eşitlik", [_, _]) if first.is_some() && second.is_some() => "false".into(),
+        ("eşitlik", [_, _])
+            if first.is_some_and(Input::is_scalar) && second.is_some_and(Input::is_scalar) =>
+        {
+            "false".into()
+        }
         ("küçüklük", [left, right]) if numbers => format!("{left} < {right}"),
         ("küçük-eşitlik", [left, right]) if numbers => format!("{left} <= {right}"),
         ("büyüklük", [left, right]) if numbers => format!("{left} > {right}"),
@@ -178,22 +158,16 @@ pub(super) fn primitive(
         ("karşılık", [dictionary, key]) if is_dictionary => {
             format!("{dictionary}.get(&{key}).cloned()")
         }
-        ("birleşim", [left, right])
-            if (is_set && named(1, "küme")) || (is_dictionary && named(1, "sözlük")) =>
-        {
+        ("birleşim", [left, right]) if is_collection && first == second => {
             format!("{left}.union(&{right})")
         }
         ("liste-hal", [collection]) if is_collection => format!("{collection}.to_list()"),
-        _ if !parameters.is_empty()
-            && parameters
-                .iter()
-                .all(|parameter| matches!(parameter.ty.kind, TypeKind::Primitive(_))) =>
-        {
-            format!("fail_invalid_primitive({start}, {spelling:?})")
+        _ if !shapes.is_empty() && shapes.iter().all(|shape| shape.is_scalar()) => {
+            format!("fail_invalid_primitive(site, {spelling:?})")
         }
         _ => {
             return Err(unsupported(format!(
-                "primitive {name} with these parameter types"
+                "primitive {spelling} with these parameter types"
             )));
         }
     };

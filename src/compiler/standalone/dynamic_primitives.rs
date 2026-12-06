@@ -1,11 +1,12 @@
 //! Generate monomorphic primitive calls for values whose shape is decided at runtime.
 
+mod operations;
+
 use std::fmt::Write as _;
 
-use crate::ast::{Identifier, Name, Parameter, PrimitiveType, Type, TypeKind};
-use crate::typecheck::Term;
+use crate::ast::Identifier;
 
-use super::{Result, primitive::primitive, unsupported};
+use super::{Result, unsupported};
 
 pub(super) struct Constructors<'a> {
     pub(super) boolean: &'a str,
@@ -31,19 +32,18 @@ pub(super) fn body(
     let args: Vec<_> = (0..arity).map(|index| format!("arg_{index}")).collect();
     let mut output = format!("match args.into_array::<{arity}>() {{\n");
     for &(shapes, result) in overloads {
-        let mut patterns = Vec::with_capacity(arity);
-        let mut parameters = Vec::with_capacity(arity);
-        for (&shape, arg) in shapes.iter().zip(&args) {
-            patterns.push(match shape.variant() {
+        let patterns = shapes
+            .iter()
+            .zip(&args)
+            .map(|(shape, arg)| match shape.variant() {
                 Some(variant) => format!("Datum::{variant}({arg})"),
                 None => arg.clone(),
-            });
-            parameters.push(shape.parameter(arg));
-        }
+            })
+            .collect::<Vec<_>>();
 
         // Primitive operations are selected from the actual argument shapes.
         // The result is promoted separately from its typed Rust representation.
-        let value = primitive(name, &args, &parameters, &Term::Generic(0), "site")?;
+        let value = operations::render(&spelling, &args, shapes)?;
         let promoted = result.promote(&value, constructors);
         writeln!(output, "[{}] => {promoted},", patterns.join(", ")).unwrap();
     }
@@ -70,7 +70,7 @@ pub(super) fn body(
     Ok(output)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
     Integer,
     Float,
@@ -94,27 +94,11 @@ impl Input {
         })
     }
 
-    fn parameter(self, arg: &str) -> Parameter {
-        let kind = match self {
-            Self::Integer => TypeKind::Primitive(PrimitiveType::Integer),
-            Self::Float => TypeKind::Primitive(PrimitiveType::Float),
-            Self::Text => TypeKind::Primitive(PrimitiveType::String),
-            Self::Character => TypeKind::Primitive(PrimitiveType::Character),
-            Self::Set => TypeKind::Named(Identifier::simple("küme")),
-            Self::Dictionary => TypeKind::Named(Identifier::simple("sözlük")),
-            Self::Datum => TypeKind::Variable(Identifier::simple("değer")),
-        };
-        Parameter {
-            name: Name {
-                identifier: Identifier::simple(arg),
-                annotation: Default::default(),
-            },
-            ty: Type {
-                kind,
-                annotation: Default::default(),
-            },
-            callable_label: None,
-        }
+    fn is_scalar(self) -> bool {
+        matches!(
+            self,
+            Self::Integer | Self::Float | Self::Text | Self::Character
+        )
     }
 
     fn promote(self, value: &str) -> String {

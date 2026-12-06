@@ -697,10 +697,9 @@ impl Compiler<'_> {
             .collect();
         let mut plans = Vec::new();
         for family in families {
-            let candidates = &self.lookup.families()[family];
             let plan = self.static_calls.intern(
                 family,
-                candidates,
+                &self.lookup,
                 &syntax,
                 &self.catalog,
                 &self.layouts,
@@ -768,7 +767,7 @@ impl Compiler<'_> {
             let result = if evaluates {
                 let plan = self.static_calls.intern(
                     family,
-                    candidates,
+                    &self.lookup,
                     &[],
                     &self.catalog,
                     &self.layouts,

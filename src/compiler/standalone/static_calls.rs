@@ -7,6 +7,7 @@ use crate::runtime::ArgumentSyntax;
 
 use super::decision::{self, Compatibility, Dag, Node, NodeId};
 use super::dispatch::{Catalog, DefinitionId, DefinitionKind};
+use super::dynamic_lookup::LookupTable;
 use super::dynamic_values::Layouts;
 use super::invocation::Leaf;
 
@@ -15,7 +16,6 @@ type Syntax = (u8, u16, bool);
 #[derive(PartialEq, Eq, Hash)]
 struct CallKey {
     family: usize,
-    candidates: Vec<DefinitionId>,
     syntax: Vec<Syntax>,
 }
 
@@ -57,21 +57,19 @@ impl StaticCalls {
     }
 
     /// Specialize an invocation with an already resolved callable family.
-    /// Candidates are the known eligible snapshot, in lookup order. Syntax
+    /// The family identifies the eligible snapshot in lookup order. Syntax
     /// and the eventual argument array include the raw captured prefix.
     pub(super) fn intern(
         &mut self,
         family: usize,
-        candidates: &[DefinitionId],
+        lookup: &LookupTable,
         syntax: &[ArgumentSyntax],
         catalog: &Catalog<'_>,
         layouts: &Layouts,
         used_in_tail: bool,
     ) -> Option<usize> {
-        let name = catalog.definition(*candidates.first()?).name.to_string();
         let key = CallKey {
             family,
-            candidates: candidates.to_vec(),
             syntax: syntax
                 .iter()
                 .map(|arg| (arg.primary(), arg.available(), arg.flexible()))
@@ -84,6 +82,8 @@ impl StaticCalls {
             return result;
         }
 
+        let candidates = &lookup.families()[family];
+        let name = catalog.definition(*candidates.first()?).name;
         let mut observations = Vec::new();
         let mut observation_ids = HashMap::new();
         let matrix: Vec<_> = candidates
@@ -125,7 +125,7 @@ impl StaticCalls {
                 let id = self.calls.len();
                 self.calls.push(StaticCall {
                     family,
-                    name,
+                    name: name.to_string(),
                     syntax: key.syntax.clone(),
                     observations,
                     dag,
