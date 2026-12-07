@@ -15,9 +15,8 @@ function! s:default_kip_lsp_path() abort
     return 'kip-lsp'
   endif
   let l:candidates = [
+        \ expand('~/.cargo/bin/kip-lsp'),
         \ expand('~/.local/bin/kip-lsp'),
-        \ expand('~/.cabal/bin/kip-lsp'),
-        \ expand('~/.stack/bin/kip-lsp'),
         \ ]
   for l:candidate in l:candidates
     if executable(l:candidate)
