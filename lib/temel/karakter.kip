@@ -16,11 +16,11 @@ ASCII tablosundaki sayılar için ASCII karakterini döndürür.
 (bu tam-sayının) (karakter-hal karakterin olasılığı),
   yerleşiktir.
 
-(* Bir karakterin büyük harf halini verir. *)
+(* Bir karakterin Türkçe kurallarla büyük harf halini verir. *)
 (bu karakterin) (büyük karakteri),
   yerleşiktir.
 
-(* Bir karakterin küçük harf halini verir. *)
+(* Bir karakterin Türkçe kurallarla küçük harf halini verir. *)
 (bu karakterin) (küçük karakteri),
   yerleşiktir.
 

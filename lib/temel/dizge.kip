@@ -102,10 +102,10 @@ Dizgenin başından n karakteri atıp kalan kısmı döndürür.
 (bu dizgenin) (kelimeler dizge listesi),
   yerleşiktir.
 
-(* Dizgedeki tüm harfleri büyük harfe çevirir. *)
+(* Dizgedeki tüm harfleri Türkçe kurallarla büyük harfe çevirir. *)
 (bu dizgenin) (büyük-hal dizgesi),
   yerleşiktir.
 
-(* Dizgedeki tüm harfleri küçük harfe çevirir. *)
+(* Dizgedeki tüm harfleri Türkçe kurallarla küçük harfe çevirir. *)
 (bu dizgenin) (küçük-hal dizgesi),
   yerleşiktir.

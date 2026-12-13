@@ -153,8 +153,8 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
             ("kelimeler", [Value::Literal(String(text))]) => {
                 list(text.split_whitespace().map(string).collect())
             }
-            ("büyük-hal", [Value::Literal(String(text))]) => string(text.to_uppercase()),
-            ("küçük-hal", [Value::Literal(String(text))]) => string(text.to_lowercase()),
+            ("büyük-hal", [Value::Literal(String(text))]) => string(uppercase(text)),
+            ("küçük-hal", [Value::Literal(String(text))]) => string(lowercase(text)),
             ("tam-sayı-hal", [Value::Literal(String(text))]) => {
                 optional(text.trim().parse::<Int>().ok().map(int))
             }
@@ -176,10 +176,10 @@ impl<I: BufRead, O: Write> Runtime<I, O> {
                 string(literal_text(value))
             }
             ("büyük", [Value::Literal(Character(ch))]) => {
-                character(ch.to_uppercase().next().unwrap_or(*ch))
+                character(uppercase(&ch.to_string()).chars().next().unwrap_or(*ch))
             }
             ("küçük", [Value::Literal(Character(ch))]) => {
-                character(ch.to_lowercase().next().unwrap_or(*ch))
+                character(lowercase(&ch.to_string()).chars().next().unwrap_or(*ch))
             }
             ("harflik", [Value::Literal(Character(ch))]) => boolean(is_letter(*ch)),
             ("rakamlık", [Value::Literal(Character(ch))]) => boolean(ch.is_ascii_digit()),
@@ -350,6 +350,19 @@ fn literal_text(value: &Literal) -> Cow<'_, str> {
         Literal::Float(number) => Cow::Owned(show_float(*number)),
         Literal::Character(ch) => Cow::Owned(ch.to_string()),
     }
+}
+
+/// Uppercases with the Turkish pairs `i`/`İ` and `ı`/`I`.
+fn uppercase(text: &str) -> String {
+    text.replace('i', "İ").to_uppercase()
+}
+
+/// Lowercases with the Turkish pairs. `İ` may also come as `I` and U+0307.
+fn lowercase(text: &str) -> String {
+    text.replace("I\u{307}", "i")
+        .replace('İ', "i")
+        .replace('I', "ı")
+        .to_lowercase()
 }
 
 fn char_boundary(text: &str, count: &Int) -> usize {
