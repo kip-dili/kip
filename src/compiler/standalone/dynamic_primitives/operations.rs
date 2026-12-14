@@ -108,10 +108,10 @@ pub(super) fn render(spelling: &str, args: &[String], shapes: &[Input]) -> Resul
             format!("{text}.split_whitespace().map(std::rc::Rc::<str>::from).collect::<Vec<_>>()")
         }
         ("büyük-hal", [text]) if is_string => {
-            format!("std::rc::Rc::<str>::from({text}.to_uppercase())")
+            format!("std::rc::Rc::<str>::from(primitive_support::uppercase(&{text}))")
         }
         ("küçük-hal", [text]) if is_string => {
-            format!("std::rc::Rc::<str>::from({text}.to_lowercase())")
+            format!("std::rc::Rc::<str>::from(primitive_support::lowercase(&{text}))")
         }
         ("tam-sayı-hal", [text]) if is_string => format!("Integer::parse({text}.trim())"),
         ("tam-sayı-hal", [value]) if is_character => format!("Integer::from(u32::from({value}))"),
@@ -129,10 +129,14 @@ pub(super) fn render(spelling: &str, args: &[String], shapes: &[Input]) -> Resul
             format!("std::rc::Rc::<str>::from(primitive_support::show_float({value}))")
         }
         ("büyük", [value]) if is_character => {
-            format!("{value}.to_uppercase().next().unwrap_or({value})")
+            format!(
+                "primitive_support::uppercase(&{value}.to_string()).chars().next().unwrap_or({value})"
+            )
         }
         ("küçük", [value]) if is_character => {
-            format!("{value}.to_lowercase().next().unwrap_or({value})")
+            format!(
+                "primitive_support::lowercase(&{value}.to_string()).chars().next().unwrap_or({value})"
+            )
         }
         ("harflik", [value]) if is_character => {
             format!("primitive_support::is_letter({value}, LETTER_RANGES)")

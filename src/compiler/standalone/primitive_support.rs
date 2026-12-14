@@ -112,6 +112,19 @@ pub fn drop_chars(text: &str, count: &Integer) -> Rc<str> {
     Rc::from(&text[char_boundary(text, count)..])
 }
 
+/// Uppercases with the Turkish pairs `i`/`İ` and `ı`/`I`.
+pub fn uppercase(text: &str) -> String {
+    text.replace('i', "İ").to_uppercase()
+}
+
+/// Lowercases with the Turkish pairs. `İ` may also come as `I` and U+0307.
+pub fn lowercase(text: &str) -> String {
+    text.replace("I\u{307}", "i")
+        .replace('İ', "i")
+        .replace('I', "ı")
+        .to_lowercase()
+}
+
 fn char_boundary(text: &str, count: &Integer) -> usize {
     if count.is_negative() {
         return 0;

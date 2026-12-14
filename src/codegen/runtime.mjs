@@ -230,6 +230,10 @@ function divFloor(left, right) {
     return (left < 0n) !== (right < 0n) && left % right !== 0n ? truncated - 1n : truncated;
 }
 
+// Turkish pairs `i`/`İ` and `ı`/`I`. `İ` may also come as `I` and U+0307.
+const uppercase = text => text.replaceAll("i", "İ").toUpperCase();
+const lowercase = text => text.replaceAll("I\u0307", "i").replaceAll("İ", "i").replaceAll("I", "ı").toLowerCase();
+
 const trimNumber = value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 
 function parseDecimal(value) {
@@ -369,8 +373,8 @@ export async function createRuntime(entry) {
                 return list(lines);
             }
             case "kelimeler": return list(a.trim() ? a.trim().split(/\s+/u) : []);
-            case "büyük-hal": return a.toUpperCase();
-            case "küçük-hal": return a.toLowerCase();
+            case "büyük-hal": return uppercase(a);
+            case "küçük-hal": return lowercase(a);
             case "tam-sayı-hal": {
                 if (a?.[character] !== undefined) return BigInt(a[character].codePointAt(0));
                 const input = trimNumber(a);
@@ -386,8 +390,8 @@ export async function createRuntime(entry) {
                 return optional(a >= 0n && a <= 0x10ffffn && !(a >= 0xd800n && a <= 0xdfffn)
                     ? char(String.fromCodePoint(Number(a))) : undefined);
             case "dizge-hal": return typeof a === "number" ? formatFloat(a) : a?.[character] ?? String(a);
-            case "büyük": return char([...a[character].toUpperCase()][0]);
-            case "küçük": return char([...a[character].toLowerCase()][0]);
+            case "büyük": return char([...uppercase(a[character])][0]);
+            case "küçük": return char([...lowercase(a[character])][0]);
             case "harflik": return boolean(/^\p{L}$/u.test(a[character]));
             case "rakamlık": return boolean(/^\d$/u.test(a[character]));
             case "harf-rakamlık": return boolean(/^[\p{L}\p{N}]$/u.test(a[character]));
