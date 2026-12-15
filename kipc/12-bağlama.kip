@@ -1,0 +1,66 @@
+(* İki yük kesiti olan ELF64. İlk kesit salt okunur ve çalıştırılabilir.
+   İkinci kesit dosyada yer tutmaz, veri, yığın ve öbek için kullanılır. *)
+(n tam-sayı) (başlık-kodu dizgesi),
+  ["7f454c46020101000000000000000000", "02003e0001000000",
+   "b0004000000000004000000000000000", "00000000000000000000000040003800",
+   "0200000000000000",
+   "01000000050000000000000000000000", "00004000000000000000400000000000",
+   (n sekiz-sekizli), (n sekiz-sekizli), "0010000000000000",
+   "01000000060000000000000000000000", "00000020000000000000002000000000",
+   "00000000000000000000000001000000", "0010000000000000"]'nin metni.
+
+(x dizge) (giriş-kodu dalı),
+  [("4889242500000020bc0000004041bf000000404881ec80000000b8" kod),
+   (x yer-kodu), ("ffd04889c7b83c0000000f05" kod)]'nin dizimi.
+
+(x dal listesi) (iş-kodları dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse, (a iş-kodunun) (b iş-kodlarına) eki.
+
+(x dal listesi) (n tam-sayı) (t dizgeden tam-sayıya sözlük) (adresler dizgeden tam-sayıya sözlüğü),
+  x boşsa, t;
+  a'nın b'ye ekiyse,
+    (a verisine) ad dersek,
+    (t'ye adla n'in ekine) u dersek,
+    b (n (a girinti) ek-toplam) u adresler.
+
+(* CALL, sabit dizge başlığının adresini yığına bırakır. POP bu adresi
+   sonuç yapar. Adresin düşük biti her zaman sıfır olmalıdır. Bir NOP
+   komutunu öne veya sona koyarak toplam kod boyunu sabit tutarız. *)
+(x dizge) (n tam-sayı) (gömülü dizgesi),
+  ((x sekizli-boy) 16 ek-toplamına) m dersek,
+  ((n 2 mod-değer) 0'sa, "90"; değilse, "") "" bağa baş dersek,
+  (baş ""se, "90"; değilse, "") "" bağa son dersek,
+  (n (baş sekizli-boy) ek-toplamına) i dersek,
+  [baş, "e8", (m dört-sekizli), "0200000000000000", (x 32 alım),
+   ((i 37 ek-toplam) sekiz-sekizli), (x 32 atım), "58", son]'nin metni.
+
+(x dal) (n tam-sayı) (t dizgeden tam-sayıya sözlük) (bağlı-kod dizgesi),
+  (x verisine) ad dersek,
+  (x etiket) "adres"se,
+    (t'de adın karşılığı) yokluksa, ["\n!işlev bulunamadı: ", ad, "\n"]'nin metni;
+    a'nın varlığıysa, a dört-sekizli;
+  "hata"ysa, ad;
+  "dizge"yse, ad n gömülü;
+  değilse,
+    (x dallar) boşsa, ad;
+    değilse, (x dallar) n t bağlanmış.
+
+(x dal listesi) (n tam-sayı) (t dizgeden tam-sayıya sözlük) (bağlanmış dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a n t bağlı-kod) (b (n (a girinti) ek-toplam) t bağlanmış) bağ.
+
+(x dal listesi) (n tam-sayı) (t dizgeden tam-sayıya sözlük) (kesitler dizge listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a n t bağlı-koduna) parça dersek,
+    parçanın (b (n (a girinti) ek-toplam) t kesitlere) eki.
+
+(x dal listesi) (ad dizge) (çalıştırılabilir dizge listesi),
+  (x iş-kodlarına) y dersek,
+  ((ad giriş-kodunun) y'ye ekine) z dersek,
+  (((z toplam-boy) 176 ek-toplam) başlık-koduna) baş dersek,
+  boş-sözlüğe sıfır dersek,
+  (z 4194480 sıfır adreslere) t dersek,
+  başın (z 4194480 t kesitlere) eki.

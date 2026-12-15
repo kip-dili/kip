@@ -1,0 +1,188 @@
+(* İlk geçiş. İmzalar gövdelerden önce toplanır. Sayısal alan
+   işlevlerde 0, yerleşiklerde 1, yapkılarda 2, eylemlerde 3,
+   yerel değişkenlerde 4, değerlerde 5 olur. *)
+(x dizge) (tip-adı dizgesi),
+  (x "tam-sayı" başlama) doğruysa, "tam-sayı";
+  değilse,
+    (x "ondalık-sayı" başlama) doğruysa, "ondalık-sayı";
+    değilse,
+      (x "dizge" başlama) doğruysa, "dizge";
+      değilse,
+        (x "karakter" başlama) doğruysa, "karakter";
+        değilse,
+          (x "doğrulu" başlama) doğruysa, "doğruluk";
+          değilse,
+            (x "liste" başlama) doğruysa, "liste";
+            değilse,
+              (x "sözlü" başlama) doğruysa, "sözlük";
+              değilse,
+                (x "küme" başlama) doğruysa, "küme";
+                değilse,
+                  (x "olasılı" başlama) doğruysa, "olasılık";
+                  değilse,
+                    (x "çift" başlama) doğruysa, "çift";
+                    değilse,
+                      (x "bitim" başlama) doğruysa, "bitim";
+                      değilse, x çıplak.
+
+(x dal listesi) (tip dizgesi),
+  ((x son-veri) tip-adına) t dersek,
+  t "liste"yse, "liste:" ((x baş-veri) tip-adı) bağ;
+  "sözlük"se, t;
+  "küme"yse, t;
+  "çift"se, t;
+  "olasılık"sa, t;
+  değilse,
+    (x kuyruk) boşsa, t;
+    değilse,
+      ((x baş-veri) "'" içerik) doğruysa, "iş";
+      değilse,
+        (t ["tam-sayı","ondalık-sayı","dizge","doğruluk","karakter"]'nin üyelik-denetimi) doğruysa, "iş";
+        değilse, t.
+
+(x dizge) (tip-hali dizgesi),
+  x "öğenin"se, "gen";
+  "ağacına"ysa, "yön";
+  "ağacının"sa, "gen";
+  "değerin"se, "gen";
+  "anahtarla"ysa, "ile";
+  değilse,
+    ((x 1 son-harf) ["n","a","e","i","ı","u","ü"]'nin üyelik-denetimi) yanlışsa, "";
+    değilse,
+      (x ["tam-sayı","ondalık-sayı","dizge","listesi","kümesi","olasılığı","çifti","sözlüğü"]'nin üyelik-denetimi) doğruysa, "";
+      değilse, x durum-kodu.
+
+(x dal listesi) (y dizge) (parametre dalı),
+  ((x son-veri) tip-haline) durum dersek,
+  ((x son-veri) çıplağına) kök dersek,
+  (durum kök yaprağına) d dersek,
+  (x tip) y 4 [d, ("" "" x düğüm)] ağacı.
+
+(x dal) (girdi dalı),
+  (x dallarına) y dersek,
+  ((y son-dal) etiket) "("sa,
+    "iş" ((((y son-dal) dallar) baş-veri) eylem-adı) 4 [("ile" "" yaprak)] ağacı;
+  değilse, (y kuyruk) (y baş-veri) parametre.
+
+(x dal listesi) (girdiler dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse, (a girdisinin) (b girdilerine) eki.
+
+(x dal listesi) (alanlar dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a dallarına) y dersek,
+    y boşsa, b alanlar;
+    değilse,
+      ((y ön) etiket) "("sa, (((y ön) dallar) "" parametresinin) (b alanlarına) eki;
+      değilse, (y "" parametresinin) (b alanlarına) eki.
+
+(x dal listesi) (t dizge) (yapıcılar dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a dallarına) y dersek,
+    ((((y başlangıç) "bir" sonra) "bir" ayırım) alanlarına) z dersek,
+    ((y son-veri) "eki"yse, "ek"; değilse, y son-veri) "" bağa ad dersek,
+    (t ad 2 z ağacına) belge dersek,
+    ("yapıcı" ad 0 [belge] ağacının) (b t yapıcılarına) eki.
+
+(x dal listesi) (tip-tanım dal listesi),
+  ((x "ya" önce) son-dalına) y dersek,
+  (((y açılım) son-veri) tip-adına) t dersek,
+  ((x "ya" sonra) "olabilir" önceye) z dersek,
+  ("tip" t 0 [("" "" x düğüm)] ağacının) ((z "ya" ayırım) t yapıcılarına) eki.
+
+(x dal listesi) (y dal listesi) (iş-tanım dalı),
+  (x son-dalına) son dersek,
+  (son açılımına) başlık dersek,
+  (başlık baş-verisine) ad dersek,
+  ((x başlangıç) girdilerine) g dersek,
+  ((başlık kuyruk) tipine) tür dersek,
+  ((g boşsa,
+     (((y baş-veri) yüklem) ["doğru","yanlış"]'nin üyelik-denetimi) doğruysa, "sabit-doğruluk";
+     değilse, tür;
+  değilse, tür) "" bağa) t dersek,
+  (((y baş-veri) "yerleşiktir"se, 1;
+   değilse,
+     (ad eylem) doğruysa, 3;
+     değilse,
+       g boşsa, 5;
+       değilse, 0) 0 ek-toplamına) k dersek,
+  (ad eylem-adına) ad-kök dersek,
+  (t ad-kök k g ağacına) belge dersek,
+  ("" "" y düğümüne) içerik-dalı dersek,
+  ("" "" x düğümüne) ad-dalı dersek,
+  "iş" ad 0 [belge, içerik-dalı, ad-dalı] ağacı.
+
+(x dal listesi) (tanım-mı doğruluğu),
+  (x son-dalına) son dersek,
+  (son etiket) "("sa, doğru;
+  "ad"sa,
+    (x son-verisine) ad dersek,
+    ad "dersek"se, yanlış;
+    değilse,
+      (ad koşul) doğruysa, yanlış;
+      değilse,
+        (ad bağ-eylem) doğruysa, yanlış;
+        değilse, doğru;
+  değilse, yanlış.
+
+(x dal listesi) (tümce dal listesi),
+  (x son-veri) "yükle"yse, [("yükle" ((x başlangıç) dosya-ad) yaprak)];
+  değilse,
+    (x baş-veri) "Bir"se, x tip-tanım;
+    değilse,
+      (x "," önceye) başlık dersek,
+      (x "," sonraya) gövde dersek,
+      gövde boşsa, [("ifade" "" x düğüm)];
+      değilse,
+        (başlık tanım-mı) doğruysa, [ (başlık gövde iş-tanım) ];
+        değilse, [("ifade" "" x düğüm)].
+
+(x dal listesi) (tanımlar dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a dallar) tümceye) y dersek,
+    (b tanımlarına) z dersek, y z dizi-bağ.
+
+(x dizge) (ayrıştırma dal listesi),
+  (x öbeklere) liste dersek,
+  liste boşsa, boş;
+  değilse,
+    ((liste ön) etiket) "hata"ysa, liste;
+    değilse,
+      (liste son-veri) "."ysa, (liste "." ayırım) tanımlar;
+      değilse, [("hata" "Son ifadede nokta bekleniyor." yaprak)].
+
+(x dal) (imza dalı),
+  (x dallar) ön.
+
+(x dal) (t dizgeden dala sözlük) (ad-işlem dizgeden dala sözlüğü),
+  (x verisine) ad dersek,
+  (x girinti) 5'se,
+    boşa y dersek,
+    (ad y t ek-denemesine) eski dersek,
+    (eski veri) ""se, t'ye adla x'in eki;
+    değilse, t'ye adla (eski imzasının) eki;
+  değilse, t'ye adla x'in eki.
+
+(x dal listesi) (t dizgeden dala sözlük) (kaydetme dizgeden dala sözlüğü),
+  x boşsa, t;
+  a'nın b'ye ekiyse,
+    ((a etiket) ["yapıcı","iş"]'nin üyelik-denetimi) doğruysa,
+      (a imzasına) belge dersek,
+      (belge verisine) ad dersek,
+      (t'de adın karşılığı) yokluksa,
+        (belge t ad-işlemine) u dersek,
+        ((ad 4 son-harf) ["liği","lığı","luğu","lüğü"]'nin üyelik-denetimi) doğruysa,
+          ((ad 1 gövde) sertine) kısa dersek,
+          (u'ya kısayla belgenin ekine) v dersek, b v kaydetme;
+        değilse, b u kaydetme;
+      r'nin varlığıysa,
+        (r girinti) 0'ysa,
+          (((r dallar) adediyle) ((belge dallar) adedinin) eşitliği) doğruysa,
+            ((r etiket) ad 6 (r dallar) ağacına) çoklu dersek,
+            (t'ye adla çoklunun ekine) v dersek, b v kaydetme;
+          değilse, b t kaydetme;
+        değilse, b t kaydetme;
+    değilse, b t kaydetme.

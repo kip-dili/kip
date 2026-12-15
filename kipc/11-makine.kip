@@ -1,0 +1,126 @@
+(* Linux x86-64. İfade sonucu RAX, ayırıcı R15, ikinci işlenen RCX.
+   Sistem çağrısında Linux'un RAX, RDI, RSI, RDX, R10, R8, R9 sırası. *)
+(x dizge) (kayan-kod dizgesi),
+  (x "kayan-" başlama) doğruysa,
+    ("595866480f6ec066480f6ec9" "" bağına) yük dersek,
+    (x "kayan-artı"ysa, "f20f58c1";
+     "kayan-eksi"yse, "f20f5cc1";
+     "kayan-çarp"sa, "f20f59c1";
+     "kayan-böl"se, "f20f5ec1";
+     değilse, "") "" bağa işlem-kodu dersek,
+    işlem-kodu ""se,
+      x "kayan-eşit"se, yük "660f2ec10f94c00f9bc120c8480fb6c0" bağ;
+      değilse, yük "660f2ec10f92c00f9bc120c8480fb6c0" bağ;
+    değilse, [yük, işlem-kodu, "66480f7ec0"]'nin metni;
+  değilse,
+    x "kayana"ysa, "58f2480f2ac066480f7ec0";
+    "bütüne"yse, "5866480f6ec0f2480f2cc0";
+    "kök"se, "5866480f6ec0f20f51c066480f7ec0";
+    değilse, "".
+
+(x dizge) (işlem-kodu dizgesi),
+  x "artı"ysa, "59584801c8";
+  "eksi"yse, "59584829c8";
+  "çarp"sa, "5958480fafc1";
+  "böl"se, "5958489948f7f9";
+  "mod"sa, "5958489948f7f94889d0";
+  "eşit"se, "59584839c80f94c0480fb6c0";
+  "küçük"se, "59584839c80f9cc0480fb6c0";
+  "büyük"se, "59584839c80f9fc0480fb6c0";
+  "ve"yse, "59584821c8";
+  "veya"ysa, "59584809c8";
+  "özel"se, "59584831c8";
+  "sol"sa, "595848d3e0";
+  "sağ"sa, "595848d3f8";
+  "oku"ysa, "58488b00";
+  "sekiz"se, "580fb600";
+  "koy"sa, "5859488901";
+  "yaz"sa, "58598801";
+  "ayır"sa, "584883c0074883e0f849974901c7";
+  "geçici"yse, "488d8500feffff";
+  "alan"sa, "b800000020";
+  "kopya"ysa, "595e5f4889f8f3a4";
+  "karşılaştır"sa, "595f5e31c0f3a60f97c04883d800";
+  "sistem"se, "41594158415a5a5e5f580f05";
+  "dolaylı"ysa, "59584883ec7851ffd04881c480000000";
+  değilse, x kayan-kod.
+
+(* İç çağrılar için on altı sözcüklük bir alan. Kuyruk çağrısı,
+   var olan dönüş adresini ve argüman alanını tekrar kullanır. *)
+(n tam-sayı) (i tam-sayı) (taşıma-kodu dizgesi),
+  n 0'sa, "";
+  değilse, ["58488985", (i dört-sekizli), ((n -1 ek-toplam) (i 8 ek-toplam) taşıma-kodu)]'nin metni.
+
+(x dal listesi) (y dal listesi) (itme-kodu dalı),
+  x boşsa, "" kod;
+  a'nın b'ye ekiyse,
+    [(a y yanlış makine), ("50" kod), (b y itme-kodu)]'nin dizimi.
+
+(x dizge) (z dal listesi) (y dal listesi) (son doğruluk) (çağırma-kodu dalı),
+  (z y itme-koduna) yük dersek,
+  (x işlem-koduna) yerleşik dersek,
+  yerleşik ""se,
+    (z adedine) n dersek,
+    son doğruysa,
+      [yük, (([(n 16 taşıma-kodu), "c9b8"]'nin metni) kod), (x yer-kodu), ("ffe0" kod)]'nin dizimi;
+    değilse,
+      (128 (n 8 çarp-değer) eksi-değerine) ara dersek,
+      [(("4881ec" (ara dört-sekizli) bağ) kod), yük, ("b8" kod), (x yer-kodu), ("ffd04881c480000000" kod)]'nin dizimi;
+  değilse, [yük, (yerleşik kod)]'nin dizimi.
+
+(x dal listesi) (y dal listesi) (son doğruluk) (koşul-kodu dalı),
+  ((x ön) y yanlış makineye) c dersek,
+  ((x ardıl) y son makineye) a dersek,
+  ((x son-dal) y son makineye) b dersek,
+  (["4885c00f84", (((a girinti) 5 ek-toplam) dört-sekizli)]'nin metnine) atla dersek,
+  [c, (atla kod), a, (("e9" ((b girinti) dört-sekizli) bağ) kod), b]'nin dizimi.
+
+(x dal) (y dal listesi) (son doğruluk) (atama-kodu dalı),
+  (x dallarına) z dersek,
+  ((z ön) y yanlış makineye) a dersek,
+  (x veri) ""se, [a, ((z ardıl) y son makine)]'nin dizimi;
+  değilse,
+    (((y adet) 1 ek-toplam) -8 çarp-değerine) i dersek,
+    ("" (x veri) i [] ağacına) yeni dersek,
+    (yeninin y'ye ekine) daha dersek,
+    [a, (("488985" (i dört-sekizli) bağ) kod), ((z ardıl) daha son makine)]'nin dizimi.
+
+(n tam-sayı) (deste-boşaltma dizgesi),
+  n 0'sa, "";
+  değilse,
+    (n -1 ek-toplamına) i dersek,
+    ["59488988", ((i 8 çarp-değer) dört-sekizli), (i deste-boşaltma)]'nin metni.
+
+(x dal listesi) (y dal listesi) (deste-kodu dalı),
+  (x adedine) n dersek,
+  (["4c89f84981c7", ((n 8 çarp-değer) dört-sekizli), (n deste-boşaltma)]'nin metnine) son dersek,
+  [(x y itme-kodu), (son kod)]'nin dizimi.
+
+(x dal) (y dal listesi) (son doğruluk) (makine dalı),
+  (x verisine) ad dersek,
+  (x etiket) "dizge"yse, ad yazı-kodu;
+  "sayı"ysa, ("48b8" ((ad sayı-değeri) sekiz-sekizli) bağ) kod;
+  "deste"yse, (x dallar) y deste-kodu;
+  "işaret"se, [("b8" kod), (ad yer-kodu)]'nin dizimi;
+  "hata"ysa, "hata" ad yaprak;
+  "koşul"sa, (x dallar) y son koşul-kodu;
+  "bağ"sa, x y son atama-kodu;
+  "ad"sa,
+    (y ad aramaya) yer dersek,
+    (yer veri) ""se, boşa z dersek, ad z y son çağırma-kodu;
+    değilse, ("488b85" ((yer girinti) dört-sekizli) bağ) kod;
+  değilse, ad (x dallar) y son çağırma-kodu.
+
+(x dal listesi) (n tam-sayı) (konumlar dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ("" ((a dallar) baş-veri) n [] ağacına) yeni dersek,
+    yeninin (b (n -8 ek-toplam) konumlara) eki.
+
+(x dal) (iş-kodu dalı),
+  (x dallarına) z dersek,
+  ((z ardıl) dallarına) g dersek,
+  (g (((g adet) 8 çarp-değer) 8 ek-toplam) konumlara) y dersek,
+  ((z ön) y doğru makineye) gövde dersek,
+  ([("554889e54881ec00020000" kod), gövde, ("c9c3" kod)]'nin dizimine) kod-dalı dersek,
+  "iş" (x veri) (kod-dalı girinti) [kod-dalı] ağacı.

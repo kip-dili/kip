@@ -246,6 +246,12 @@ source checking fails.
 
 ### Native Compiler
 
+The [self-hosting compiler written in Kip](kipc/README.md) produces
+static x86-64 Linux executables directly. Run `kipc/bootstrap.sh` to
+build it from the original compiler and compare three native generations
+byte for byte. After the first build, rebuild using only Kip with
+`kipc/kipc -o target/kipc/next kipc/derleyici.kip`.
+
 `kip compile` compiles Kip source to an x86-64 Linux executable. It loads the
 standard prelude and resolves imports at compile time. The executable uses
 the normal Linux system libraries and runs directly.

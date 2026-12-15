@@ -1,0 +1,123 @@
+(* Yüksek düzeyli Kip işlevi tek parametre olarak sıralı değerlerin
+   adresini alır. Tanımlar yürütülürken kaynak sırasıyla görünür olur. *)
+(x dal listesi) (imza-çiftleri dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a etiket) sabit-metne) tür dersek,
+    (((a hal) hal-numarası) sabit-rakama) h dersek,
+    (b imza-çiftlerine) kalan dersek,
+    türün (h'nin kalana ekine) eki.
+
+(x dal listesi) (n tam-sayı) (g dal) (yereller dalı),
+  x boşsa, g;
+  a'nın b'ye ekiyse,
+    ("artı" [("p" değişken-ad), (n sabit-rakam)]'nin komutuna) adres-dalı dersek,
+    ("oku" [adres-dalı]'nin komutuna) değer dersek,
+    ((a veri) değişken) değer (b (n 8 ek-toplam) g yereller) atama.
+
+(x dizge) (g dal) (yeni-iş dalı),
+  "iş" x 0 [g, ("" "" yaprak)] ağacı.
+
+(x dal) (g dal) (t dizgeden dala sözlük) (içerik-kodu dalı),
+  (((x dallar) ardıl) dallarına) a dersek,
+  (g dallarına) y dersek,
+  a y t ifade.
+
+(x dal) (ad dizge) (t dizgeden dala sözlük) (işlev-kodu dalı),
+  (x imzasına) belge dersek,
+  (belge dallarına) y dersek,
+  (x belge t içerik-koduna) değer dersek,
+  (y 0 (değer sonuç-kodu) yerellere) g dersek,
+  ("" "" 0 [("ad" "p" yaprak)] ağacına) tek dersek,
+  "iş" ad 0 [g, ("" "" 0 [tek] ağacı)] ağacı.
+
+(x dal) (ad dizge) (t dizgeden dala sözlük) (tanıtım dalı),
+  (x imzasına) belge dersek,
+  (belge dallarına) y dersek,
+  (belge girintisine) k dersek,
+  ("deste" "" (y imza-çiftleri) düğümüne) g dersek,
+  (belge verisine) isim dersek,
+  k 5'se,
+    (x belge t içerik-koduna) değer dersek,
+    (x değer değer-denetimine) u dersek,
+    u ""se,
+      (((isim y t çekim) veri) sabit-metne) kök dersek,
+      "tanıt" [kök, (5 sabit-rakam), (0 sabit-rakam), g, (değer sonuç-kodu)]'nin komutu;
+    değilse, "hata" u yaprak;
+  değilse,
+    (k belge ad tanım-hedefine) son dersek,
+    "tanıt" [(isim sabit-metin), (k sabit-rakam), ((y adet) sabit-rakam), g, son]'nin komutu.
+
+(k tam-sayı) (belge dal) (ad dizge) (tanım-hedef dalı),
+  k 2'yse, (belge etiket) sabit-metin;
+  1'se, 0 sabit-rakam;
+  değilse, "işaret" ad yaprak.
+
+(x dal listesi) (mastar doğruluğu),
+  (x adedi) 1'se, (x son-veri) eylem;
+  değilse, yanlış.
+
+(x dal) (ad dizge) (t dizgeden dala sözlük) (bildirim-kodu dalı),
+  (x etiket) "ifade"yse,
+    boşa y dersek,
+    (x dallarına) z dersek,
+    (z mastar) doğruysa, 0 sabit-rakam;
+    değilse, (z y t ifade) sonuç-kodu;
+  "hata"ysa, "hata" ((["\n!1:1: Sözdizim hatası: ", (x veri), "\n"]'nin metni) "" bağ) yaprak;
+  "tip"se, 0 sabit-rakam;
+  değilse, x ad t tanıtım.
+
+(x dal) (kip dizge) (devam dal) (bildirim-ek dalı),
+  (x girinti) 1'se, devam;
+  değilse,
+    kip "test"se,
+      (x bildirime) yazı dersek,
+      yazı ""se, devam;
+      değilse, "bağ" "" 0 [("satır-yaz" [(1 sabit-rakam), (yazı sabit-metin)]'nin komutu), devam] ağacı;
+    değilse, devam.
+
+(n tam-sayı) (sıra-ad dizgesi),
+  "$" (n sayı-metni) bağ.
+
+(x dal listesi) (t dizgeden dala sözlük) (kip dizge) (n tam-sayı) (program-kodu dal listesi),
+  x boşsa, [((n sıra-ad) (0 sabit-rakam) yeni-iş)];
+  a'nın b'ye ekiyse,
+    (n 1 ek-toplamına) m dersek,
+    ("@" (n sayı-metni) bağına) ad dersek,
+    (a ad t bildirim-koduna) ilk dersek,
+    (a kip ((m sıra-ad) değişken-ad) bildirim-ekine) son dersek,
+    ((n sıra-ad) ("" ilk son atama) yeni-işine) iş dersek,
+    (b t kip m program-koduna) kalan dersek,
+    (işin kalana ekine) ekli dersek,
+    (a etiket) "iş"se,
+      ((a imza) girinti) 1'se, ekli;
+      5'se, ekli;
+      değilse, (a ad t işlev-kodunun) ekliye eki;
+    değilse, ekli.
+
+(yol dizge) (öz dizge) (ana-iş dalı),
+  ("koy" [("artı" [("alan" değişken-ad), (8 sabit-rakam)]'nin komutu), (öz sabit-metin)]'nin komutuna) a dersek,
+  ("koy" [("artı" [("alan" değişken-ad), (16 sabit-rakam)]'nin komutu), (yol sabit-metin)]'nin komutuna) b dersek,
+  "başla" ("" a ("" b ("$0" değişken-ad) atama) atama) yeni-iş.
+
+(kaynak dal listesi) (yol dizge) (kip dizge) (öz dizge) (yerel dizge) (hedef-program dizge listesi),
+  (kaynak kitaplığına) standart dersek,
+  boş-sözlüğe sıfır dersek,
+  (standart sıfır kaydetmeye) bir dersek,
+  (kaynak bir bildirim-denetimine) hata-metni dersek,
+  hata-metni ""se,
+    (kaynak sıfır kaydetmeye) t dersek,
+    (kaynak t kip 0 program-koduna) iş dersek,
+    ((yol öz ana-işinin) işe ekine) giriş dersek,
+    ((yerel yalın-program) giriş dizi-bağına) tam dersek,
+    tam "başla" çalıştırılabilir;
+  değilse, [hata-metni].
+
+(x dizge) (y dizge) (yol dizge) (kip dizge) (öz dizge) (kitap dizge) (yerel dizge) derlemek,
+  (x ayrıştırmaya) temel dersek,
+  (y ayrıştırmaya) kaynak-metni dersek,
+  (temel kaynak-metni dizi-bağına) iş dersek,
+  boşa boş-dizi dersek,
+  (yol dizinine) kök dersek,
+  kaynak için iş boş-dizi boş-dizi kök kitap kaynak-açıp,
+  kaynak yol kip öz yerel hedef-program.

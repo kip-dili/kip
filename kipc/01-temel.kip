@@ -1,0 +1,148 @@
+(* Derleyicideki ağaçlar. Tür, yüzey biçimi, satır girintisi ve çocuklar.
+   Parantez ve köşeli parantezler tarama sırasında birer alt ağaç olur. *)
+Bir dal ya bir dizge bir dizge bir tam-sayı bir dal listesi ağacı olabilir.
+
+(x dal) (etiket dizgesi),
+  x a b c d ağacıysa, a.
+
+(x dal) (veri dizgesi),
+  x a b c d ağacıysa, b.
+
+(x dal) (girinti tam-sayısı),
+  x a b c d ağacıysa, c.
+
+(x dal) (dallar dal listesi),
+  x a b c d ağacıysa, d.
+
+(x dizge) (y dizge) (z dal listesi) (düğüm dalı),
+  x y 0 z ağacı.
+
+(x dizge) (y dizge) (yaprak dalı),
+  x y 0 [] ağacı.
+
+(x dizge) (y dizge) (aynı doğruluğu),
+  x'le y'nin eşitliği.
+
+(x dizge) (y dizge) (bağ dizgesi),
+  x'le y'nin birleşimi.
+
+(x dizge listesinin) (metin dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse, a (b'nin metni) bağ.
+
+(x öğe listesi) (kuyruk öğe listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse, b.
+
+(x dal listesi) (ön dalı),
+  x boşsa, "" "" yaprak;
+  a'nın b'ye ekiyse, a.
+
+(x dal listesi) (ardıl dalı),
+  (x kuyruk) ön.
+
+(x dal listesi) (ters-dizi dal listesi) (çevirme dal listesi),
+  x boşsa, ters-dizi;
+  a'nın b'ye ekiyse, b (a'nın ters-diziye eki) çevirme.
+
+(x dal listesi) (ters-dal dal listesi),
+  boşa y dersek, x y çevirme.
+
+(x dal listesi) (birleşen dal listesi) (dizi-bağ dal listesi),
+  x boşsa, birleşen;
+  a'nın b'ye ekiyse, a'nın (b birleşen dizi-bağına) eki.
+
+(x dal listesi) (son-dal dalı),
+  x boşsa, "" "" yaprak;
+  a'nın b'ye ekiyse,
+    b boşsa, a;
+    değilse, b son-dal.
+
+(x dal listesi) (başlangıç dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    b boşsa, boş;
+    değilse, a'nın (b başlangıcına) eki.
+
+(x dal listesi) (baş-veri dizgesi),
+  (x ön) veri.
+
+(x dal listesi) (son-veri dizgesi),
+  (x son-dal) veri.
+
+(x dizge) (n tam-sayı) (alım dizgesi),
+  x'den n alış.
+
+(x dizge) (n tam-sayı) (atım dizgesi),
+  x'den n bırakış.
+
+(x dizge) (ilk-harf dizgesi),
+  x'den 1 alış.
+
+(x dizge) (artık dizgesi),
+  x'den 1 bırakış.
+
+(x dizge) (n tam-sayı) (gövde dizgesi),
+  x'den ((x'in uzunluğuyla) n'in farkı) alış.
+
+(x dizge) (n tam-sayı) (son-harf dizgesi),
+  x'den ((x'in uzunluğuyla) n'in farkı) bırakış.
+
+(x dizge) (y dizge) (bitiş doğruluğu),
+  (x (y'nin uzunluğu) son-harf) y aynı.
+
+(x dizge) (y dizge) (başlama doğruluğu),
+  (x (y'nin uzunluğu) alım) y aynı.
+
+(x dizge) (dizi dizge listesinin) (üyelik-denetim doğruluğu),
+  dizi boşsa, yanlış;
+  a'nın b'ye ekiyse,
+    (x a aynı) doğruysa, doğru;
+    değilse, x b'nin üyelik-denetimi.
+
+(x dizge) (y dizge) (içerik doğruluğu),
+  x ""se, yanlış;
+  değilse,
+    (x y başlama) doğruysa, doğru;
+    değilse, (x artık) y içerik.
+
+(x dizge) (harf doğruluğu),
+  (x'in başı) yokluksa, yanlış;
+  a'nın varlığıysa, a'nın harfliği.
+
+(x dizge) (rakam doğruluğu),
+  (x'in başı) yokluksa, yanlış;
+  a'nın varlığıysa, a'nın rakamlığı.
+
+(x tam-sayı) (y tam-sayı) (ek-toplam tam-sayısı),
+  x'le y'nin toplamı.
+
+(x tam-sayı) (sayı-metni dizgesi),
+  x'in dizge-hali.
+
+(x dizge) (tırnak dizgesi),
+  ["\"", x, "\""]'nin metni.
+
+(x dizge) (ayraç dizge) (ön-ek dizgesi),
+  x ""se, "";
+  değilse,
+    ((x ilk-harf) ayraç aynı) doğruysa, "";
+    değilse, (x ilk-harf) ((x artık) ayraç ön-ek) bağ.
+
+(x dizge) (ayraç dizge) (son-ek dizgesi),
+  x (((x ayraç ön-ekin) uzunluğu) 1 ek-toplam) atım.
+
+(x dizge) (sözcük-son dizgesi),
+  (x "-" içerik) doğruysa, (x "-" son-ek) sözcük-son;
+  değilse, x.
+
+(x dizge) (yüklem dizgesi),
+  (x 3 son-harf) "dir"se, x 3 gövde;
+  "dır"sa, x 3 gövde;
+  "dur"sa, x 3 gövde;
+  "dür"se, x 3 gövde;
+  "tir"se, x 3 gövde;
+  "tır"sa, x 3 gövde;
+  "tur"sa, x 3 gövde;
+  "tür"se, x 3 gövde;
+  değilse, x.

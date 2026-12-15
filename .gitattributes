@@ -1,0 +1,2 @@
+# Fixed-width TRmorph records. Keep the byte offsets stable on every checkout.
+lib/sozluk -text -diff

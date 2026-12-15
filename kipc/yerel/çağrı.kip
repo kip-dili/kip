@@ -1,0 +1,142 @@
+(* Her adın aşırı yükleri en yenisinden başlanarak tutulur.
+   Kısmi uygulama geçerli listenin başını saklar. *)
+(ad tam-sayı) (yuva tam-sayısı),
+  (ad dizge-veri) p dersek,
+  (ad dizge-boy) n dersek,
+  ((n 911 çarp) ((p sekiz) 37 çarp) artı) h dersek,
+  ((h ((p (n 1 eksi) artı) sekiz) artı) 65535 ve) i dersek,
+  ((alan 4096 artı) (8 i çarp) artı).
+
+(d tam-sayı) (ad tam-sayı) (ad-ara tam-sayısı),
+  d doğruysa, ((((d 8 artı) oku) ad aynı-ad) doğruysa, d; değilse, (d oku) ad ad-ara);
+  değilse, 0.
+
+(ad tam-sayı) (k tam-sayı) (n tam-sayı) (s tam-sayı) (g tam-sayı) (tanıt tam-sayısı),
+  (ad yuva) p dersek,
+  (48 ayır) d dersek,
+  (d (p oku) koy) h dersek,
+  ((d 8 artı) ad koy) h dersek,
+  ((d 16 artı) k koy) h dersek,
+  ((d 24 artı) n koy) h dersek,
+  ((d 32 artı) s koy) h dersek,
+  ((d 40 artı) g koy) h dersek, p d koy.
+
+(* İmzalar ve çağrı girdileri birer değer ve hâl çiftinden oluşur. *)
+(a tam-sayı) (i tam-sayı) (çift-adres tam-sayısı), a (i 16 çarp) artı.
+(a tam-sayı) (i tam-sayı) (hal-al tam-sayısı), ((a i çift-adres) 8 artı) oku.
+(a tam-sayı) (n tam-sayı) (i tam-sayı) (h tam-sayı) (u tam-sayı) (hal-bul tam-sayısı),
+  (n i eşit) doğruysa, -1;
+  değilse, ((u (1 i sol) ve) 0 eşit) doğruysa,
+    (((h 0 eşit) (h (a i hal-al) eşit) veya) doğruysa, i; değilse, a n (i 1 artı) h u hal-bul);
+  değilse, a n (i 1 artı) h u hal-bul.
+
+(s tam-sayı) (a tam-sayı) (n tam-sayı) (i tam-sayı) (u tam-sayı) (p tam-sayı) (eşle tam-sayısı),
+  (i n eşit) doğruysa, u;
+  değilse,
+    (s i hal-al) h dersek,
+    (1 i sol) bit dersek,
+    (h doğruysa, ((((u bit ve) 0 eşit) ((a i hal-al) h eşit) ve) doğruysa, i; değilse, a n 0 h u hal-bul); değilse, -1) j dersek,
+    ((p (i 8 çarp) artı) j koy) d dersek,
+    ((j -1 eşit) doğruysa, u; değilse, u (1 j sol) veya) v dersek,
+    s a n (i 1 artı) v p eşle.
+
+(s tam-sayı) (a tam-sayı) (n tam-sayı) (i tam-sayı) (u tam-sayı) (p tam-sayı) (w tam-sayı) (değerlendir tam-sayısı),
+  (i n eşit) doğruysa, w;
+  değilse,
+    (p (i 8 çarp) artı) yer dersek,
+    (yer oku) k dersek,
+    ((k -1 eşit) doğruysa, a n 0 0 u hal-bul; değilse, k) j dersek,
+    ((a j çift-adres) oku) x dersek,
+    (yer x koy) d dersek,
+    (w ((s i hal-al) (a j hal-al) eşit) artı) puan dersek,
+    s a n (i 1 artı) (u (1 j sol) veya) p (puan (((s i çift-adres) oku) x ağırlık) artı) değerlendir.
+
+(* En iyi eşleşme ve yeni aday iki ayrı alanda karşılaştırılır.
+   Seçilen tanımın adresi ilk dizinin hemen önünde bulunur. *)
+(d tam-sayı) (ad tam-sayı) (n tam-sayı) (a tam-sayı) (p tam-sayı) (q tam-sayı) (en tam-sayı) (ara-tanım tam-sayısı),
+  d doğruysa,
+    (((d 16 artı) oku) k dersek,
+     ((d 24 artı) oku) m dersek,
+     ((k 5 eşit) doğruysa, 0;
+      değilse, (m n eşit) doğruysa,
+        (((d 32 artı) oku) s dersek,
+         (s a n 0 0 q eşle) u dersek,
+         s a n 0 u q 0 değerlendir);
+      değilse, (m n büyük) doğruysa, -1; değilse, -2) w dersek,
+     (* Bir değer tanımı, aynı adın önceki bütün tanımlarını gölgeler. *)
+     ((k 5 eşit) doğruysa, 0; değilse, (d oku) ad ad-ara) diğer dersek,
+     (w en büyük) doğruysa,
+        ((p q (n 8 çarp) kopya) c dersek,
+         ((p 8 eksi) d koy) c dersek,
+         diğer ad n a p q w ara-tanım);
+     değilse, diğer ad n a p q en ara-tanım);
+  değilse, en.
+
+(ad tam-sayı) (baş tam-sayı) (n tam-sayı) (a tam-sayı) (kısmi tam-sayısı),
+  (40 ayır) p dersek,
+  (p 6 koy) d dersek,
+  ((p 8 artı) ad koy) d dersek,
+  ((p 16 artı) baş koy) d dersek,
+  ((p 24 artı) n koy) d dersek,
+  ((p 32 artı) a koy) d dersek, p.
+
+(b tam-sayı) (m tam-sayı) (a tam-sayı) (n tam-sayı) (i tam-sayı) (çakışma-sil tam-sayısı),
+  (i n eşit) doğruysa, 0;
+  değilse,
+    (a i hal-al) h dersek,
+    (((b m 0 h 0 hal-bul) -1 eşit) doğruysa, 0; değilse, ((a i çift-adres) 8 artı) 0 koy) d dersek,
+    b m a n (i 1 artı) çakışma-sil.
+
+(f tam-sayı) (n tam-sayı) (a tam-sayı) (uygula tam-sayısı),
+  ((f tür) 6 eşit) doğruysa,
+    (((f 8 artı) oku) ad dersek,
+     ((f 16 artı) oku) baş dersek,
+     ((f 24 artı) oku) m dersek,
+     ((f 32 artı) oku) b dersek,
+     (m n artı) l dersek,
+     ((l 16 çarp) ayır) p dersek,
+     (p b (m 16 çarp) kopya) d dersek,
+     (p m çift-adres) q dersek,
+     (q a (n 16 çarp) kopya) d dersek,
+     (b m q n 0 çakışma-sil) d dersek,
+     ad baş l p "1:1" 1 yönelt);
+  değilse, "İşlev bekleniyordu." hata-ver.
+
+(yer tam-sayı) (ileti tam-sayı) (çalışma-hatası tam-sayısı),
+  ((((alan 16 artı) oku) ":" metin-bağ) yer metin-bağ) baş dersek,
+  (baş (": " ileti metin-bağ) metin-bağ) hata-ver.
+
+(ad tam-sayı) (baş tam-sayı) (n tam-sayı) (a tam-sayı) (yer tam-sayı) (sakla tam-sayı) (yönelt tam-sayısı),
+  ((n 16 büyük) doğruysa, ((32 (n 16 çarp) artı) ayır); değilse, geçici) çerçeve dersek,
+  (çerçeve 32 artı) p dersek,
+  (baş ad n a p (p (n 8 çarp) artı) -2 ara-tanım) en dersek,
+  (en -1 eşit) doğruysa, ad baş n a kısmi;
+  değilse, (en 0 küçük) doğruysa, yer ("Eşleşen fonksiyon bulunamadı: " ad metin-bağ) çalışma-hatası;
+  değilse,
+    ((p 8 eksi) oku) d dersek,
+    ((d 16 artı) oku) k dersek,
+    ((d 40 artı) oku) g dersek,
+    (k 5 eşit) doğruysa, (n doğruysa, g n a uygula; değilse, g);
+    değilse, (k 2 eşit) doğruysa, g ad n p kur;
+    değilse, (k 1 eşit) doğruysa,
+      (((alan 104 artı) yer koy) konum dersek, ad n p ilkel);
+    değilse, sakla doğruysa,
+      ((alan 48 artı) hücre dersek,
+       (çerçeve (hücre oku) koy) eski dersek,
+       ((çerçeve 8 artı) baş koy) d dersek,
+       (hücre çerçeve koy) d dersek,
+       (g p dolaylı) sonuç dersek,
+       (hücre eski koy) d dersek, sonuç);
+    değilse, g p dolaylı.
+
+(a tam-sayı) (ad tam-sayı) (yakalanan tam-sayısı),
+  a doğruysa,
+    (((a 8 artı) oku) d dersek,
+      ((((d 8 artı) oku) ad aynı-ad) doğruysa, d; değilse, (a oku) ad yakalanan));
+  değilse, 0.
+
+(ad tam-sayı) (n tam-sayı) (a tam-sayı) (yer tam-sayı) (biçim tam-sayı) (ilk tam-sayı) (çağır tam-sayısı),
+  (((alan 48 artı) oku) ad yakalanan) eski dersek,
+  (eski doğruysa, eski; değilse, ((ad yuva) oku) ad ad-ara) baş dersek,
+  baş doğruysa, ad baş n a ilk eski yönelt;
+  değilse, yer ("Değerleme hatası: " (biçim " tanımlı değil." metin-bağ) metin-bağ) çalışma-hatası.

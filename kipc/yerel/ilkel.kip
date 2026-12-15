@@ -1,0 +1,108 @@
+(* Yerleşiklerin imzaları temel kitaplıktan gelir. Çağrı çözümleyicisi
+   argümanları bu imzalardaki sıraya dizdikten sonra buraya aktarır. *)
+
+(ad tam-sayı) (hedef tam-sayı) (ilk-ad tam-sayısı),
+  (ad dizge-boy) n dersek,
+  (n (hedef dizge-boy) eşit) doğruysa,
+    ((ad dizge-veri) (hedef dizge-veri) n karşılaştır) 0 eşit;
+  değilse, 0.
+
+(ad tam-sayı) (ilk-hata tam-sayısı),
+  ((alan 104 artı) oku) ("Yerleşik işlem uygulanamadı: " ad metin-bağ) çalışma-hatası.
+
+(x tam-sayı) (ilk-yazı tam-sayısı),
+  (x tür) t dersek,
+  (t 2 eşit) doğruysa, x;
+  değilse, (t 4 eşit) doğruysa, ((x 8 artı) oku) harf-yazı;
+  değilse, ((t 1 eşit) (t 3 eşit) veya) doğruysa, x sayı-yazı;
+  değilse, "Değer yazıya dönüştürülemiyor." hata-ver.
+
+(ad tam-sayı) (ilk-boş tam-sayısı),
+  (ad "oku" ilk-ad) doğruysa, girdi;
+  değilse, (ad "argüman-oku" ilk-ad) doğruysa, argümanlar;
+  değilse, (ad "boş-sözlük" ilk-ad) doğruysa, 8 boş-tablo;
+  değilse, (ad "boş-küme" ilk-ad) doğruysa, 7 boş-tablo;
+  değilse, ad ilk-hata.
+
+(ad tam-sayı) (x tam-sayı) (y tam-sayı) (ilk-sayı tam-sayısı),
+  (ad "toplam" ilk-ad) doğruysa, 1 x y hesap;
+  değilse, (ad "fark" ilk-ad) doğruysa, 2 x y hesap;
+  değilse, (ad "çarpım" ilk-ad) doğruysa, 3 x y hesap;
+  değilse, (ad "bölüm" ilk-ad) doğruysa, 4 x y hesap;
+  değilse, (ad "kalan" ilk-ad) doğruysa, 5 x y hesap;
+  değilse, (ad "küçüklük" ilk-ad) doğruysa, (6 x y hesap) doğruluk;
+  değilse, (ad "küçük-eşitlik" ilk-ad) doğruysa, (7 x y hesap) doğruluk;
+  değilse, (ad "büyüklük" ilk-ad) doğruysa, (8 x y hesap) doğruluk;
+  değilse, (ad "büyük-eşitlik" ilk-ad) doğruysa, (9 x y hesap) doğruluk;
+  değilse, (ad "taban" ilk-ad) doğruysa, 11 x y hesap;
+  değilse, (ad "tavan" ilk-ad) doğruysa, 12 x y hesap;
+  değilse, (ad "karekök" ilk-ad) doğruysa, 13 x y hesap;
+  değilse, (ad "ondalık-sayı-hal" ilk-ad) doğruysa, 14 x y hesap;
+  değilse, (ad "karakter-hal" ilk-ad) doğruysa, (x çöz) harf-seç;
+  değilse, (ad "sayı-çek" ilk-ad) doğruysa, x y rastgele;
+  değilse, ad ilk-hata.
+
+(ad tam-sayı) (x tam-sayı) (y tam-sayı) (ilk-dizge tam-sayısı),
+  (ad "birleşim" ilk-ad) doğruysa, x y metin-bağ;
+  değilse, (ad "uzunluk" ilk-ad) doğruysa, (x dizge-uzunluk) küçük-sayı;
+  değilse, (ad "alış" ilk-ad) doğruysa, x (y çöz) metin-al;
+  değilse, (ad "bırakış" ilk-ad) doğruysa, x (y çöz) metin-at;
+  değilse, (ad "öğe" ilk-ad) doğruysa, x (y çöz) metin-öğe;
+  değilse, (ad "son" ilk-ad) doğruysa, x metin-son;
+  değilse, (ad "boşluk" ilk-ad) doğruysa, ((x dizge-boy) 0 eşit) doğruluk;
+  değilse, (ad "ters" ilk-ad) doğruysa, x metin-ters;
+  değilse, (ad "satırlar" ilk-ad) doğruysa, x metin-satır;
+  değilse, (ad "kelimeler" ilk-ad) doğruysa, x metin-söz;
+  değilse, (ad "büyük-hal" ilk-ad) doğruysa, x metin-büyük;
+  değilse, (ad "küçük-hal" ilk-ad) doğruysa, x metin-küçük;
+  değilse, (ad "tam-sayı-hal" ilk-ad) doğruysa, (x tam-oku) olasılık;
+  değilse, (ad "ondalık-sayı-hal" ilk-ad) doğruysa, (x kesir-oku) olasılık;
+  değilse, (ad "oku" ilk-ad) doğruysa, (x dosya-oku) olasılık;
+  değilse, (ad "çevreden-oku" ilk-ad) doğruysa, (x çevre) olasılık;
+  değilse, ad ilk-hata.
+
+(ad tam-sayı) (x tam-sayı) (ilk-karakter tam-sayısı),
+  ((x 8 artı) oku) c dersek,
+  (ad "tam-sayı-hal" ilk-ad) doğruysa, c küçük-sayı;
+  değilse, (ad "harflik" ilk-ad) doğruysa, (c harf-mi) doğruluk;
+  değilse, (ad "rakamlık" ilk-ad) doğruysa, (c rakam-mı) doğruluk;
+  değilse, (ad "büyük" ilk-ad) doğruysa, (c harf-büyük) karakter-yap;
+  değilse, (ad "küçük" ilk-ad) doğruysa, (c harf-küçük) karakter-yap;
+  değilse, (ad "harf-rakamlık" ilk-ad) doğruysa, (c harf-rakam-mı) doğruluk;
+  değilse, (ad "büyük-harflik" ilk-ad) doğruysa, (c büyük-mü) doğruluk;
+  değilse, (ad "küçük-harflik" ilk-ad) doğruysa, (c küçük-mü) doğruluk;
+  değilse, (ad "boşlukluk" ilk-ad) doğruysa, (c boşluk-mu) doğruluk;
+  değilse, ad ilk-hata.
+
+(ad tam-sayı) (x tam-sayı) (y tam-sayı) (z tam-sayı) (ilk-tablo tam-sayısı),
+  (ad "karşılık" ilk-ad) doğruysa, (x y tablo-bul) olasılık;
+  değilse, (ad "ek" ilk-ad) doğruysa, x y z tablo-ek;
+  değilse, (ad "çıkarılmış" ilk-ad) doğruysa, x y tablo-sil;
+  değilse, (ad "üyelik" ilk-ad) doğruysa, (((x y tablo-bul) 0 eşit) 1 özel) doğruluk;
+  değilse, (ad "boyut" ilk-ad) doğruysa, ((x 8 artı) oku) küçük-sayı;
+  değilse, (ad "birleşim" ilk-ad) doğruysa, x y tablo-bağ;
+  değilse, (ad "liste-hal" ilk-ad) doğruysa, x tablo-liste;
+  değilse, ad ilk-hata.
+
+(ad tam-sayı) (n tam-sayı) (p tam-sayı) (ilkel tam-sayısı),
+  (n 0 eşit) doğruysa, ad ilk-boş;
+  değilse, (ad "sürücü-bilgisi" ilk-ad) doğruysa, (p oku) sürücü-al;
+  değilse, (ad "dosya-üret" ilk-ad) doğruysa, (((p oku) yürütücü) durum dersek, bitim-değeri);
+  değilse, (ad "hata-bildir" ilk-ad) doğruysa, (p oku) uyarı-ver;
+  değilse,
+    (p oku) x dersek,
+    ((n 1 büyük) doğruysa, (p 8 artı) oku; değilse, 0) y dersek,
+    (ad "eşitlik" ilk-ad) doğruysa, (x y denk) doğruluk;
+    değilse, (ad "yaz" ilk-ad) doğruysa,
+      ((n 2 eşit) doğruysa, (x y dosya-yaz) doğruluk;
+       değilse, (1 (x ilk-yazı) satır-yaz) doğruysa, bitim-değeri;
+       değilse, "Standart çıktıya yazılamadı." hata-ver);
+    değilse, (ad "dizge-hal" ilk-ad) doğruysa, x ilk-yazı;
+    değilse,
+      (x tür) t dersek,
+      (t 2 eşit) doğruysa, ad x y ilk-dizge;
+      değilse, ((t 1 eşit) (t 3 eşit) veya) doğruysa, ad x y ilk-sayı;
+      değilse, (t 4 eşit) doğruysa, ad x ilk-karakter;
+      değilse, ((t 7 eşit) (t 8 eşit) veya) doğruysa,
+        ad x y ((n 3 eşit) doğruysa, (p 16 artı) oku; değilse, y) ilk-tablo;
+      değilse, ad ilk-hata.

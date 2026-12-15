@@ -1,0 +1,248 @@
+(* Derleyici sürücüsü. Sürecin başlangıç yığınından okunan seçenekler
+   yalnızca bir kez çözümlenir. Girdi yolundan sonraki tüm argümanlar
+   derlenen programa aittir. *)
+
+(s tam-sayı) (uyarı-ver tam-sayısı), s hata-ver.
+
+(kullanım-hatası tam-sayısı),
+  "kipc [compile] [--exec | --test] [--no-prelude] [-o HEDEF] GİRDİ.kip" hata-ver.
+
+(n tam-sayı) (sürücü-sayı tam-sayısı), (n küçük-sayı) sayı-yazı.
+
+(p tam-sayı) (sürücü-argüman tam-sayısı),
+  (p oku) doğruysa,
+    (((p oku) sıfırlı-metin) s dersek,
+     s doğruysa, s; değilse, "Komut satırında geçersiz UTF-8." hata-ver);
+  değilse, kullanım-hatası.
+
+(s tam-sayı) (bağlantı-oku tam-sayısı),
+  (4096 ayır) p dersek,
+  (89 (s sıfırlı-yol) p 4096 0 0 0 sistem) n dersek,
+  (n 1 4095 aralıkta) doğruysa,
+    ((p n metin-ölç) metin dersek,
+     metin doğruysa, metin; değilse, "Dosya yolunda geçersiz UTF-8." hata-ver);
+  değilse, (s " bağlantısı okunamadı." metin-bağ) hata-ver.
+
+(* O_PATH ile açılan dosyanın Linux tarafından çözümlenmiş yolu.
+   Böylece sembolik bağlar ve üst dizin başvuruları aynı yolu verir. *)
+(s tam-sayı) (tam-yol tam-sayısı),
+  (2 (s sıfırlı-yol) 2097152 0 0 0 0 sistem) fd dersek,
+  (fd 0 küçük) doğruysa, ((s " açılamadı." metin-bağ) hata-ver);
+  değilse,
+    (("/proc/self/fd/" (fd sürücü-sayı) metin-bağ) bağlantı-oku) yol dersek,
+    (3 fd 0 0 0 0 0 sistem) d dersek, yol.
+
+(s tam-sayı) (üst-yol tam-sayısı),
+  (s dizge-veri) p dersek,
+  (p (s dizge-boy) 47 son-bayt) i dersek,
+  (i 0 küçük) doğruysa, ".";
+  değilse, (i 0 eşit) doğruysa, "/";
+  değilse, p i metin-ölç.
+
+(s tam-sayı) (son-ek tam-sayı) (yol-sonu tam-sayısı),
+  ((s dizge-uzunluk) (son-ek dizge-uzunluk) eksi) k dersek,
+  (k 0 küçük) doğruysa, 0;
+  değilse, (s k metin-at) son-ek aynı-ad.
+
+(sürücü-kök tam-sayısı),
+  ("KIP_ROOT" çevre) kök dersek,
+  kök doğruysa, (kök tam-yol);
+  değilse,
+    ((("/proc/self/exe" bağlantı-oku) üst-yol) üst-yol) p dersek,
+    (p "/target" yol-sonu) doğruysa, (p üst-yol); değilse, p.
+
+(s tam-sayı) (hedef-adı tam-sayısı),
+  (s ".kip" yol-sonu) doğruysa, (s ((s dizge-uzunluk) 4 eksi) metin-al);
+  değilse, s.
+
+(* Linux x86-64 stat yapısından aygıt ve inode numaralarını karşılaştır.
+   Bir sabit bağ da kaynak dosyasının üstüne yazamamalı. *)
+(a tam-sayı) (b tam-sayı) (hedef-denetle tam-sayısı),
+  (144 ayır) x dersek,
+  (144 ayır) y dersek,
+  (4 (a sıfırlı-yol) x 0 0 0 0 sistem) k dersek,
+  (k 0 küçük) doğruysa, ((a " açılamadı." metin-bağ) hata-ver);
+  değilse,
+    (4 (b sıfırlı-yol) y 0 0 0 0 sistem) r dersek,
+    (r -2 eşit) doğruysa, 0;
+    değilse, (r 0 küçük) doğruysa, ((b " denetlenemedi." metin-bağ) hata-ver);
+    değilse,
+      (((x oku) (y oku) eşit) (((x 8 artı) oku) ((y 8 artı) oku) eşit) ve) doğruysa,
+        ("Kaynak ve çıktı dosyaları aynı olamaz." hata-ver);
+      değilse, ((((y 24 artı) oku) 61440 ve) 32768 eşit) doğruysa, 0;
+      değilse, "Çıktı yolu normal bir dosya olmalı." hata-ver.
+
+(* Sırasıyla argv içindeki konum, tam yol, verilen yol, çalıştırma
+   kipi, çıktı yolu ve temel kitaplığı atlama seçeneği. *)
+(p tam-sayı) (kip tam-sayı) (çıktı tam-sayı) (yalın tam-sayı) (sürücü-kur tam-sayısı),
+  (p sürücü-argüman) öz dersek,
+  (öz tam-yol) yol dersek,
+  (çıktı doğruysa, çıktı; değilse, yol hedef-adı) hedef dersek,
+  (((kip 0 eşit) çıktı veya) doğruysa, (yol hedef hedef-denetle); değilse, 0) d dersek,
+  (48 ayır) a dersek,
+  (a p koy) d dersek,
+  ((a 8 artı) yol koy) d dersek,
+  ((a 16 artı) öz koy) d dersek,
+  ((a 24 artı) kip koy) d dersek,
+  ((a 32 artı) hedef koy) d dersek,
+  ((a 40 artı) yalın koy) d dersek,
+  (alan 128 artı) a koy.
+
+(p tam-sayı) (kip tam-sayı) (çıktı tam-sayı) (yalın tam-sayı) (seçenekleri-oku tam-sayısı),
+  (p sürücü-argüman) s dersek,
+  (p 8 artı) q dersek,
+  (s "compile" aynı-ad) doğruysa, (q kip çıktı yalın seçenekleri-oku);
+  değilse, (s "--" aynı-ad) doğruysa, (q kip çıktı yalın sürücü-kur);
+  değilse, (s "--exec" aynı-ad) doğruysa, (q 1 çıktı yalın seçenekleri-oku);
+  değilse, (s "--test" aynı-ad) doğruysa, (q 2 çıktı yalın seçenekleri-oku);
+  değilse, (s "--no-prelude" aynı-ad) doğruysa, (q kip çıktı 1 seçenekleri-oku);
+  değilse, (s "-o" aynı-ad) doğruysa, ((q 8 artı) kip (q sürücü-argüman) yalın seçenekleri-oku);
+  değilse, ((s 1 metin-al) "-" aynı-ad) doğruysa, (("Bilinmeyen seçenek " s metin-bağ) hata-ver);
+  değilse, p kip çıktı yalın sürücü-kur.
+
+(sürücü-bilgi tam-sayısı),
+  ((alan 128 artı) oku) a dersek,
+  a doğruysa, a; değilse, ((alan oku) 16 artı) 0 0 0 seçenekleri-oku.
+
+(sürücü-yol tam-sayısı), (sürücü-bilgi 8 artı) oku.
+(sürücü-öz tam-sayısı), (sürücü-bilgi 16 artı) oku.
+(sürücü-kip tam-sayısı),
+  (((sürücü-bilgi 24 artı) oku) 2 eşit) doğruysa, "test"; değilse, "exec".
+(sürücü-kitap tam-sayısı),
+  ((sürücü-bilgi 40 artı) oku) doğruysa, "yalın"; değilse, "normal".
+
+(* Onaltılık parçalar, sınırları bir baytın ortasından geçse de
+   aynı kesiti oluşturur. Yazma başlamadan bütün rakamları doğrula. *)
+(l tam-sayı) (n tam-sayı) (kesit-boy tam-sayısı),
+  (l "boş" yapkı-mı) doğruysa, n;
+  değilse, (l 1 öge-al) (n ((l 0 öge-al) dizge-boy) artı) kesit-boy.
+
+(l tam-sayı) (p tam-sayı) (kesit-kopyala tam-sayısı),
+  (l "boş" yapkı-mı) doğruysa, 0;
+  değilse, (l 0 öge-al) s dersek,
+    (s dizge-boy) n dersek,
+    (p (s dizge-veri) n kopya) d dersek,
+    (l 1 öge-al) (p n artı) kesit-kopyala.
+
+(c tam-sayı) (onaltılık-rakam tam-sayısı),
+  (c 48 57 aralıkta) doğruysa, (c 48 eksi);
+  değilse, (c 97 102 aralıkta) doğruysa, (c 87 eksi);
+  değilse, "Makine kodunda geçersiz onaltılık rakam." hata-ver.
+
+(p tam-sayı) (q tam-sayı) (n tam-sayı) (kesit-çöz tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    ((p sekiz) onaltılık-rakam) a dersek,
+    (((p 1 artı) sekiz) onaltılık-rakam) b dersek,
+    (q ((a 4 sol) b veya) yaz) d dersek,
+    (p 2 artı) (q 1 artı) (n 1 eksi) kesit-çöz.
+
+(* Girdi yolu argv içindeki ilk öğedir. Geri kalan argümanlar,
+   ortam ve standart tanıtıcılar değişmeden programa ulaşır. *)
+(sürücü-ortam tam-sayısı),
+  (alan oku) a dersek, a (((a oku) 2 artı) 8 çarp) artı.
+
+(pid tam-sayı) (durum tam-sayı) (çocuğu-bekle tam-sayısı),
+  (61 pid durum 0 0 0 0 sistem) çocuk dersek,
+  (çocuk -4 eşit) doğruysa, (pid durum çocuğu-bekle);
+  değilse, (çocuk pid eşit) doğruysa,
+    ((durum oku) kod dersek,
+     (kod 127 ve) sinyal dersek,
+     sinyal doğruysa, (sinyal 128 artı); değilse, (kod 8 sağ) 255 ve);
+  değilse, -1.
+
+(ad tam-sayı) (dosyada-çalıştır tam-sayısı),
+  (57 0 0 0 0 0 0 sistem) pid dersek,
+  (pid 0 eşit) doğruysa,
+    ((59 ad (sürücü-bilgi oku) sürücü-ortam 0 0 0 sistem) hata dersek,
+     ("Program başlatılamadı. Linux hata kodu " ((0 hata eksi) sürücü-sayı) metin-bağ) hata-ver);
+  değilse, (pid 0 küçük) doğruysa, -1;
+  değilse, pid (8 ayır) çocuğu-bekle.
+
+(* Bazı sistemlerde anonim dosya çalıştırılamaz. Normal bir geçici
+   dosyayı O_EXCL ile aç, yalnız sahibine erişim ver ve çocuk
+   sonlanınca dosyayı sil. Programın çıkış kodunu çağırana ilet. *)
+(p tam-sayı) (n tam-sayı) (ön tam-sayı) (i tam-sayı) (geçici-dosya tam-sayısı),
+  ((ön (i sürücü-sayı) metin-bağ) sıfırlı-yol) ad dersek,
+  (2 ad 193 384 0 0 0 sistem) fd dersek,
+  ((fd -17 eşit) (i 12 küçük) ve) doğruysa, (p n ön (i 1 artı) geçici-dosya);
+  değilse, (fd 0 küçük) doğruysa, ("Geçici dosya açılamadı." hata-ver);
+  değilse,
+    (fd p n tümünü-yaz) yazıldı dersek,
+    (91 fd 448 0 0 0 0 sistem) izin dersek,
+    (3 fd 0 0 0 0 0 sistem) kapandı dersek,
+    ((yazıldı ((izin 0 eşit) (kapandı 0 eşit) ve) ve) doğruysa, (ad dosyada-çalıştır);
+     değilse, -1) kod dersek,
+    (87 ad 0 0 0 0 0 sistem) d dersek,
+    (kod 0 küçük) doğruysa, ("Geçici program çalıştırılamadı." hata-ver);
+    değilse, 60 kod 0 0 0 0 0 sistem.
+
+(p tam-sayı) (n tam-sayı) (geçici-çalıştır tam-sayısı),
+  ("TMPDIR" çevre) yer dersek,
+  (yer doğruysa, (((yer dizge-boy) 0 eşit) doğruysa, "/tmp"; değilse, yer);
+   değilse, "/tmp") dizin dersek,
+  ((dizin "/.kipc-" metin-bağ) ((39 0 0 0 0 0 0 sistem) sürücü-sayı) metin-bağ) ad dersek,
+  p n (ad "-" metin-bağ) 0 geçici-dosya.
+
+(* execveat aynı süreçte çalıştırır. Bellek dosyası CLOEXEC ile
+   yeni programa geçerken kapanır. *)
+(p tam-sayı) (n tam-sayı) (bellekte-çalıştır tam-sayısı),
+  ("kipc" sıfırlı-yol) ad dersek,
+  (319 ad 17 0 0 0 0 sistem) ilk dersek,
+  ((ilk -22 eşit) doğruysa, (319 ad 1 0 0 0 0 sistem); değilse, ilk) fd dersek,
+  (fd 0 küçük) doğruysa, (p n geçici-çalıştır);
+  değilse, (fd p n tümünü-yaz) doğruysa,
+    ((322 fd (8 ayır) (sürücü-bilgi oku) sürücü-ortam 4096 0 sistem) hata dersek,
+     (3 fd 0 0 0 0 0 sistem) d dersek, p n geçici-çalıştır);
+  değilse, "Bellek dosyasına yazılamadı." hata-ver.
+
+(* Aynı dizinde yalnızca bize ait geçici bir dosya oluştur. Çıktı
+   tamamlanıp kapatıldıktan sonra tek bir rename çağrısı ile yayımla.
+   Başarısız yazma önceki çıktıya zarar vermez. *)
+(fd tam-sayı) (p tam-sayı) (n tam-sayı) (çıktı-doldur tam-sayısı),
+  (fd p n tümünü-yaz) doğruysa,
+    ((95 511 0 0 0 0 0 sistem) maske dersek,
+     (95 maske 0 0 0 0 0 sistem) d dersek,
+     ((493 (maske 511 özel) ve) 64 veya) izin dersek,
+     (91 fd izin 0 0 0 0 sistem) 0 eşit);
+  değilse, 0.
+
+(p tam-sayı) (n tam-sayı) (hedef tam-sayı) (ön tam-sayı) (i tam-sayı) (çıktı-kur tam-sayısı),
+  ((ön (i sürücü-sayı) metin-bağ) sıfırlı-yol) ad dersek,
+  (2 ad 193 384 0 0 0 sistem) fd dersek,
+  ((fd -17 eşit) (i 12 küçük) ve) doğruysa, (p n hedef ön (i 1 artı) çıktı-kur);
+  değilse, (fd 0 küçük) doğruysa, ((hedef " oluşturulamadı." metin-bağ) hata-ver);
+  değilse,
+    (fd p n çıktı-doldur) yazıldı dersek,
+    (3 fd 0 0 0 0 0 sistem) kapandı dersek,
+    ((yazıldı (kapandı 0 eşit) ve) doğruysa,
+       ((82 ad (hedef sıfırlı-yol) 0 0 0 0 sistem) 0 eşit);
+     değilse, 0) tamam dersek,
+    tamam doğruysa, 0;
+    değilse, (87 ad 0 0 0 0 0 sistem) d dersek,
+      (hedef " yazılamadı." metin-bağ) hata-ver.
+
+(p tam-sayı) (n tam-sayı) (çıktı-yaz tam-sayısı),
+  ((sürücü-bilgi 32 artı) oku) hedef dersek,
+  (((hedef üst-yol) "/.kipc-" metin-bağ) ((39 0 0 0 0 0 0 sistem) sürücü-sayı) metin-bağ) ad dersek,
+  p n hedef (ad "-" metin-bağ) 0 çıktı-kur.
+
+(l tam-sayı) (yürütücü tam-sayısı),
+  (l 0 kesit-boy) k dersek,
+  ((k 128 küçük) (k 1 ve) veya) doğruysa, ("Eksik ELF çıktısı." hata-ver);
+  değilse,
+    (k ayır) p dersek,
+    (l p kesit-kopyala) d dersek,
+    (k 1 sağ) n dersek,
+    (p p n kesit-çöz) d dersek,
+    (((p oku) 4294967295 ve) 1179403647 eşit) doğruysa,
+      ((((sürücü-bilgi 24 artı) oku) 0 eşit) doğruysa, (p n çıktı-yaz);
+       değilse, p n bellekte-çalıştır);
+    değilse, "Geçersiz ELF başlığı." hata-ver.
+
+(ad tam-sayı) (sürücü-al tam-sayısı),
+  (ad "kök" aynı-ad) doğruysa, sürücü-kök;
+  değilse, (ad "yol" aynı-ad) doğruysa, sürücü-yol;
+  değilse, (ad "öz" aynı-ad) doğruysa, sürücü-öz;
+  değilse, (ad "kip" aynı-ad) doğruysa, sürücü-kip;
+  değilse, sürücü-kitap.

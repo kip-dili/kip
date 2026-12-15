@@ -1,0 +1,96 @@
+(* Sözcüğün uzunluğu. Eksi, sayıdan önce işaret, adın ortasında bağdır. *)
+(x dizge) (kip dizge) (n tam-sayı) (ölçü tam-sayısı),
+  x ""se, n;
+  değilse,
+    (x ilk-harfine) h dersek,
+    (kip "sayı"ysa, h rakam;
+     "boş"sa, (" \t\r" h içerik);
+     "ek"se, h harf;
+     değilse,
+       (h harf) doğruysa, doğru;
+       değilse, ("-'" h içerik))
+    doğruysa, (x artık) kip (n 1 ek-toplam) ölçü;
+    değilse, n.
+
+(x dizge) (kip dizge) (uzam tam-sayısı),
+  x kip 0 ölçü.
+
+(x dizge) (sayı-boyu tam-sayısı),
+  ((x artık) "sayı" uzamına) n dersek,
+  (n 1 ek-toplamına) m dersek,
+  (x m atımına) y dersek,
+  ((y ilk-harf) "." aynı) doğruysa,
+    (((y artık) ilk-harf) rakam) doğruysa, (m 1 ek-toplam) ((y artık) "sayı" uzam) ek-toplam;
+    değilse, m;
+  değilse, m.
+
+(x dizge) (sınır dizge) (n tam-sayı) (alıntı-boyu tam-sayısı),
+  x ""se, -1;
+  değilse,
+    ((x ilk-harf) sınır aynı) doğruysa, n 1 ek-toplam;
+    değilse,
+      (x ilk-harf) "\\"sa, (x 2 atım) sınır (n 2 ek-toplam) alıntı-boyu;
+      değilse, (x artık) sınır (n 1 ek-toplam) alıntı-boyu.
+
+(* Konumlar birden başlar. Sütun hesabı bayt yerine karakter kullanır. *)
+(x dizge) (yer dal) (konum dalı),
+  ((yer girintiyle) (x'in uzunluğunun) farkına) sütun dersek,
+  "yer" (yer veri) sütun [] ağacı.
+
+(x dizge) (kip dizge) (n tam-sayı) (i tam-sayı) (derinlik tam-sayı) (birikim dal listesi) (yer dal) (sabit-tarama dalı),
+  (n'in 0'dan küçüklüğü) doğruysa, "hata" "kapanmamış alıntı" yaprak;
+  değilse,
+    (x n atımına) kalan dersek,
+    ((kalan ilk-harf) "'"sa, kalan artık; değilse, kalan) "" bağa ekli dersek,
+    (ekli "ek" uzamına) k dersek,
+    ("" (ekli k alım) yaprağına) son-takım dersek,
+    (kip (x n alım) i [son-takım, (x yer konum)] ağacına) yeni dersek,
+    (ekli k atım) i derinlik (yeninin birikime eki) yer satır-tarama.
+
+(x dizge) (i tam-sayı) (derinlik tam-sayı) (birikim dal listesi) (yer dal) (satır-tarama dalı),
+  x ""se, "satır" "" derinlik birikim ağacı;
+  değilse,
+    (x ilk-harfine) h dersek,
+    (x 2 alımına) iki dersek,
+    iki "(*"sa, (x 2 atım) i (derinlik 1 ek-toplam) birikim yer satır-tarama;
+    değilse,
+      (derinliğin 0'dan büyüklüğü) doğruysa,
+        iki "*)"sa, (x 2 atım) i (derinlik -1 ek-toplam) birikim yer satır-tarama;
+        değilse, (x artık) i derinlik birikim yer satır-tarama;
+      değilse,
+        (" \t\r" h içerik) doğruysa,
+          (x (x "boş" uzam) atım) i derinlik birikim yer satır-tarama;
+        değilse,
+          (h harf) doğruysa,
+            (x "ad" uzamına) n dersek,
+            ("ad" (x n alım) i [(x yer konum)] ağacına) yeni dersek,
+            (x n atım) i derinlik (yeninin birikime eki) yer satır-tarama;
+          değilse,
+            (("\"'" h içerik)) doğruysa,
+              ((x artık) h 1 alıntı-boyuna) n dersek, x "alıntı" n i derinlik birikim yer sabit-tarama;
+            değilse,
+              ((h rakam) doğruysa, doğru;
+               değilse, (h "-"sa, ((x artık) ilk-harf) rakam; değilse, yanlış))
+              doğruysa, (x sayı-boyuna) n dersek, x "sayı" n i derinlik birikim yer sabit-tarama;
+              değilse,
+                h "]"se, x "]" 1 i derinlik birikim yer sabit-tarama;
+                değilse,
+                  (h h i [(x yer konum)] ağacına) yeni dersek,
+                  (x artık) i derinlik (yeninin birikime eki) yer satır-tarama.
+
+(x dizge listesi) (durum dal) (n tam-sayı) (tarama dalı),
+  (durum etiket) "hata"ysa, durum;
+  değilse,
+    x boşsa, durum;
+    a'nın b'ye ekiyse,
+      ("" (n sayı-metni) ((a'nın uzunluğu) 1 ek-toplam) [] ağacına) yer dersek,
+      (a "boş" uzamına) i dersek,
+      (durum girintisine) k dersek,
+      b (a i k (durum dallar) yer satır-tarama) (n 1 ek-toplam) tarama.
+
+(x dizge) (sözcükler dal listesi),
+  ((x'in satırları) ("" "" yaprak) 1 taramaya) durum dersek,
+  (durum etiket) "hata"ysa, [durum];
+  değilse,
+    (durum girinti) 0'ysa, durum dallar;
+    değilse, [("hata" "Kapanmamış yorum." yaprak)].

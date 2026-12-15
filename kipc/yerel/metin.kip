@@ -1,0 +1,427 @@
+(* Dizge belleği salt okunur. Başlık sırayla tür, bayt sayısı,
+   Unicode kod noktası sayısı ve ilk baytın adresini taşır.
+   Dilimler aynı arabelleğe bakar. Hiçbir dilim sonlandırıcı gerektirmez. *)
+(p tam-sayı) (n tam-sayı) (k tam-sayı) (metin-yap tam-sayısı),
+  (32 ayır) s dersek,
+  (s 2 koy) d dersek,
+  ((s 8 artı) n koy) d dersek,
+  ((s 16 artı) k koy) d dersek,
+  ((s 24 artı) p koy) d dersek, s.
+
+(s tam-sayı) (dizge-boy tam-sayısı), (s 8 artı) oku.
+(s tam-sayı) (dizge-uzunluk tam-sayısı), (s 16 artı) oku.
+(s tam-sayı) (dizge-veri tam-sayısı), (s 24 artı) oku.
+
+(c tam-sayı) (karakter-yap tam-sayısı),
+  (16 ayır) p dersek,
+  (p 4 koy) d dersek,
+  ((p 8 artı) c koy) d dersek, p.
+
+(c tam-sayı) (a tam-sayı) (b tam-sayı) (aralıkta tam-sayısı),
+  (c a küçük) doğruysa, 0; değilse, c (b 1 artı) küçük.
+
+(c tam-sayı) (kod-noktası tam-sayısı),
+  (c 55296 57343 aralıkta) doğruysa, 0; değilse, c 0 1114111 aralıkta.
+
+(c tam-sayı) (harf-seç tam-sayısı),
+  (c kod-noktası) doğruysa, (c karakter-yap) olasılık; değilse, 0 olasılık.
+
+(k tam-sayı) (devam-baytı tam-sayısı), (k 192 ve) 128 eşit.
+
+(k tam-sayı) (harf-boy tam-sayısı),
+  (k 128 küçük) doğruysa, 1;
+  değilse, (k 224 küçük) doğruysa, 2;
+  değilse, (k 240 küçük) doğruysa, 3;
+  değilse, 4.
+
+(p tam-sayı) (harf-oku tam-sayısı),
+  (p sekiz) k dersek,
+  (k 128 küçük) doğruysa, k;
+  değilse, (((p 1 artı) sekiz) 63 ve) b dersek,
+  (k 224 küçük) doğruysa, (((k 31 ve) 6 sol) b veya);
+  değilse, (((p 2 artı) sekiz) 63 ve) c dersek,
+  ((b 6 sol) c veya) iki dersek,
+  (k 240 küçük) doğruysa, (((k 15 ve) 12 sol) iki veya);
+  değilse,
+    (((p 3 artı) sekiz) 63 ve) d dersek,
+    (((k 7 ve) 18 sol) ((iki 6 sol) d veya) veya).
+
+(k tam-sayı) (kod-boy tam-sayısı),
+  (k 128 küçük) doğruysa, 1;
+  değilse, (k 2048 küçük) doğruysa, 2;
+  değilse, (k 65536 küçük) doğruysa, 3;
+  değilse, 4.
+
+(p tam-sayı) (k tam-sayı) (devam-yaz tam-sayısı), p ((k 63 ve) 128 veya) yaz.
+
+(p tam-sayı) (k tam-sayı) (harf-koy tam-sayısı),
+  (k 128 küçük) doğruysa, ((p k yaz) d dersek, 1);
+  değilse, (k 2048 küçük) doğruysa,
+    ((p ((k 6 sağ) 192 veya) yaz) d dersek,
+     ((p 1 artı) k devam-yaz) d dersek, 2);
+  değilse, (k 65536 küçük) doğruysa,
+    ((p ((k 12 sağ) 224 veya) yaz) d dersek,
+     ((p 1 artı) (k 6 sağ) devam-yaz) d dersek,
+     ((p 2 artı) k devam-yaz) d dersek, 3);
+  değilse,
+    (p ((k 18 sağ) 240 veya) yaz) d dersek,
+    ((p 1 artı) (k 12 sağ) devam-yaz) d dersek,
+    ((p 2 artı) (k 6 sağ) devam-yaz) d dersek,
+    ((p 3 artı) k devam-yaz) d dersek, 4.
+
+(c tam-sayı) (harf-yazı tam-sayısı),
+  (4 ayır) p dersek,
+  p (p c harf-koy) 1 metin-yap.
+
+(* Dosya okurken eksik dizileri, uzun yazımları ve geçersiz kod
+   noktalarını reddet. Yalnızca geçerli dizgeler dilimlenebilir. *)
+(p tam-sayı) (k tam-sayı) (devam-doğru tam-sayısı),
+  (k 1 eşit) doğruysa, 1;
+  değilse, (((p 1 artı) sekiz) devam-baytı) doğruysa, ((p 1 artı) (k 1 eksi) devam-doğru);
+  değilse, 0.
+
+(p tam-sayı) (n tam-sayı) (t tam-sayı) (harf-say tam-sayısı),
+  (n 0 eşit) doğruysa, t;
+  değilse, (p sekiz) a dersek,
+  (a 128 küçük) doğruysa, ((p 1 artı) (n 1 eksi) (t 1 artı) harf-say);
+  değilse,
+    (a 194 244 aralıkta) doğruysa,
+      ((a harf-boy) k dersek,
+       (k n büyük) doğruysa, -1;
+       değilse, (p k devam-doğru) doğruysa,
+         ((p harf-oku) c dersek,
+          ((c kod-noktası) ((c kod-boy) k eşit) ve) doğruysa, ((p k artı) (n k eksi) (t 1 artı) harf-say);
+          değilse, -1);
+       değilse, -1);
+    değilse, -1.
+
+(p tam-sayı) (n tam-sayı) (metin-ölç tam-sayısı),
+  (p n 0 harf-say) k dersek,
+  (k 0 küçük) doğruysa, 0; değilse, p n k metin-yap.
+
+(s tam-sayı) (t tam-sayı) (metin-bağ tam-sayısı),
+  (s dizge-boy) a dersek,
+  (t dizge-boy) b dersek,
+  (a 0 eşit) doğruysa, t;
+  değilse, (b 0 eşit) doğruysa, s;
+  değilse,
+    ((a b artı) ayır) p dersek,
+    (p (s dizge-veri) a kopya) d dersek,
+    ((p a artı) (t dizge-veri) b kopya) d dersek,
+    p (a b artı) ((s dizge-uzunluk) (t dizge-uzunluk) artı) metin-yap.
+
+(s tam-sayı) (t tam-sayı) (metin-kıyas tam-sayısı),
+  (s t eşit) doğruysa, 0;
+  değilse,
+    (s dizge-boy) a dersek,
+    (t dizge-boy) b dersek,
+    ((a b küçük) doğruysa, a; değilse, b) n dersek,
+    ((n 0 eşit) doğruysa, 0; değilse, (s dizge-veri) (t dizge-veri) n karşılaştır) fark dersek,
+    (fark 0 eşit) doğruysa, ((a b büyük) (a b küçük) eksi); değilse, fark.
+
+(* UTF-8 sınırına en yakın uçtan var. ASCII için indis doğrudan
+   bayt uzaklığıdır. *)
+(p tam-sayı) (i tam-sayı) (önceki-harf tam-sayısı),
+  (((p i artı) sekiz) devam-baytı) doğruysa, (p (i 1 eksi) önceki-harf); değilse, i.
+
+(p tam-sayı) (i tam-sayı) (k tam-sayı) (sağdan-say tam-sayısı),
+  (k 0 eşit) doğruysa, i;
+  değilse, p (p (i 1 eksi) önceki-harf) (k 1 eksi) sağdan-say.
+
+(p tam-sayı) (i tam-sayı) (k tam-sayı) (soldan-say tam-sayısı),
+  (k 0 eşit) doğruysa, i;
+  değilse, p (i (((p i artı) sekiz) harf-boy) artı) (k 1 eksi) soldan-say.
+
+(s tam-sayı) (k tam-sayı) (harf-adres tam-sayısı),
+  (s dizge-uzunluk) m dersek,
+  (s dizge-boy) n dersek,
+  (n m eşit) doğruysa, k;
+  değilse, ((m k eksi) k küçük) doğruysa, ((s dizge-veri) n (m k eksi) sağdan-say);
+  değilse, (s dizge-veri) 0 k soldan-say.
+
+(s tam-sayı) (k tam-sayı) (metin-al tam-sayısı),
+  (k 1 küçük) doğruysa, "";
+  değilse, (k (s dizge-uzunluk) küçük) doğruysa, ((s dizge-veri) (s k harf-adres) k metin-yap);
+  değilse, s.
+
+(s tam-sayı) (k tam-sayı) (metin-at tam-sayısı),
+  (k 1 küçük) doğruysa, s;
+  değilse, (k (s dizge-uzunluk) küçük) doğruysa,
+    ((s k harf-adres) i dersek,
+     ((s dizge-veri) i artı) ((s dizge-boy) i eksi) ((s dizge-uzunluk) k eksi) metin-yap);
+  değilse, "".
+
+(s tam-sayı) (k tam-sayı) (metin-öğe tam-sayısı),
+  (k 0 ((s dizge-uzunluk) 1 eksi) aralıkta) doğruysa,
+    (((((s dizge-veri) (s k harf-adres) artı) harf-oku) karakter-yap) olasılık);
+  değilse, 0 olasılık.
+
+(s tam-sayı) (metin-son tam-sayısı), s ((s dizge-uzunluk) 1 eksi) metin-öğe.
+
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (ters-kopya tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse, ((p sekiz) harf-boy) k dersek,
+    ((q k eksi) p k kopya) d dersek,
+    (p k artı) (n k eksi) (q k eksi) ters-kopya.
+
+(s tam-sayı) (metin-ters tam-sayısı),
+  (s dizge-boy) n dersek,
+  (n ayır) p dersek,
+  ((s dizge-veri) n (p n artı) ters-kopya) d dersek,
+  p n (s dizge-uzunluk) metin-yap.
+
+(* Sonlandırıcılı yollar ve Linux dosya tanıtıcıları. *)
+(p tam-sayı) (n tam-sayı) (sıfıra-kadar tam-sayısı),
+  (((p n artı) sekiz) 0 eşit) doğruysa, n; değilse, p (n 1 artı) sıfıra-kadar.
+
+(p tam-sayı) (sıfırlı-metin tam-sayısı), p (p 0 sıfıra-kadar) metin-ölç.
+
+(s tam-sayı) (sıfırlı-yol tam-sayısı),
+  (s dizge-boy) n dersek,
+  ((n 1 artı) ayır) p dersek,
+  (p (s dizge-veri) n kopya) d dersek,
+  ((p n artı) 0 yaz) d dersek,
+  ((p 0 sıfıra-kadar) n eşit) doğruysa, p; değilse, 0.
+
+(fd tam-sayı) (p tam-sayı) (n tam-sayı) (tümünü-yaz tam-sayısı),
+  (n 0 eşit) doğruysa, 1;
+  değilse,
+    (1 fd p n 0 0 0 sistem) k dersek,
+    (k -4 eşit) doğruysa, (fd p n tümünü-yaz);
+    değilse, (k 1 küçük) doğruysa, 0;
+    değilse, fd (p k artı) (n k eksi) tümünü-yaz.
+
+(fd tam-sayı) (s tam-sayı) (satır-yaz tam-sayısı),
+  (fd (s dizge-veri) (s dizge-boy) tümünü-yaz) doğruysa,
+    (fd ("\n" dizge-veri) 1 tümünü-yaz);
+  değilse, 0.
+
+(* Girdide ilk satır sonundan öteye geçme. Dosyalar için daha
+   büyük parçalar kullan ve kesilen sistem çağrılarını yinele. *)
+(fd tam-sayı) (p tam-sayı) (n tam-sayı) (hacim tam-sayı) (satır tam-sayı) (tampon-oku tam-sayısı),
+  (n hacim eşit) doğruysa,
+    ((hacim 2 çarp) yeni dersek,
+     (yeni ayır) q dersek,
+     (q p n kopya) d dersek,
+     fd q n yeni satır tampon-oku);
+  değilse,
+    (satır doğruysa, 1; değilse, hacim n eksi) istek dersek,
+    (p n artı) hedef dersek,
+    (0 fd hedef istek 0 0 0 sistem) k dersek,
+    (k -4 eşit) doğruysa, (fd p n hacim satır tampon-oku);
+    değilse, (k 0 küçük) doğruysa, 0;
+    değilse, (k 0 eşit) doğruysa, (p n metin-ölç);
+    değilse, (satır ((hedef sekiz) 10 eşit) ve) doğruysa, (p n metin-ölç);
+    değilse, fd p (n k artı) hacim satır tampon-oku.
+
+(girdi tam-sayısı),
+  (0 (256 ayır) 0 256 1 tampon-oku) s dersek,
+  (s 0 eşit) doğruysa, ""; değilse, s.
+
+(s tam-sayı) (yol-oku tam-sayısı),
+  (s sıfırlı-yol) ad dersek,
+  (ad 0 eşit) doğruysa, 0;
+  değilse, (2 ad 0 0 0 0 0 sistem) fd dersek,
+    (fd 0 küçük) doğruysa, 0;
+    değilse, (fd (4096 ayır) 0 4096 0 tampon-oku) sonuç dersek,
+      (3 fd 0 0 0 0 0 sistem) d dersek, sonuç.
+
+(s tam-sayı) (t tam-sayı) (yol-yaz tam-sayısı),
+  (s sıfırlı-yol) ad dersek,
+  (ad 0 eşit) doğruysa, 0;
+  değilse, (2 ad 577 438 0 0 0 sistem) fd dersek,
+    (fd 0 küçük) doğruysa, 0;
+    değilse, (fd (t dizge-veri) (t dizge-boy) tümünü-yaz) sonuç dersek,
+      (3 fd 0 0 0 0 0 sistem) bitiş dersek, sonuç (bitiş 0 eşit) ve.
+
+(p tam-sayı) (n tam-sayı) (b tam-sayı) (son-bayt tam-sayısı),
+  (n 0 eşit) doğruysa, -1;
+  değilse, (n 1 eksi) i dersek,
+    (((p i artı) sekiz) b eşit) doğruysa, i; değilse, p i b son-bayt.
+
+(s tam-sayı) (mutlak-yol tam-sayısı),
+  ((s dizge-boy) 0 eşit) doğruysa, 0; değilse, ((s dizge-veri) sekiz) 47 eşit.
+
+(* Kaynak dosyanın üst dizinlerinden başlayan arama, çalışan
+   sürecin bulunduğu dizinde biter. Yazma yalnızca ilk yolu dener. *)
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (üstten-oku tam-sayısı),
+  (p n 47 son-bayt) i dersek,
+  (i 0 küçük) doğruysa, (s yol-oku);
+  değilse,
+    (((p (i 1 artı) metin-ölç) s metin-bağ) yol-oku) sonuç dersek,
+    (sonuç 0 eşit) doğruysa, (p i s üstten-oku); değilse, sonuç.
+
+(s tam-sayı) (dosya-oku tam-sayısı),
+  (s mutlak-yol) doğruysa, (s yol-oku);
+  değilse, ((alan 16 artı) oku) kök dersek,
+    (kök dizge-veri) (kök dizge-boy) s üstten-oku.
+
+(s tam-sayı) (t tam-sayı) (dosya-yaz tam-sayısı),
+  (s mutlak-yol) doğruysa, (s t yol-yaz);
+  değilse, ((alan 16 artı) oku) kök dersek,
+    (kök dizge-veri) p dersek,
+    (p (kök dizge-boy) 47 son-bayt) i dersek,
+    ((p (i 1 artı) metin-ölç) s metin-bağ) t yol-yaz.
+
+(* Başlangıç yığını argc, argv, sıfır, envp, sıfır düzenindedir. *)
+(p tam-sayı) (i tam-sayı) (l tam-sayı) (argüman-listesi tam-sayısı),
+  (i 1 küçük) doğruysa, (((alan 8 artı) oku) l ekle);
+  değilse,
+    (((p (i 8 çarp) artı) oku) sıfırlı-metin) s dersek,
+    p (i 1 eksi) (s l ekle) argüman-listesi.
+
+(argümanlar tam-sayısı),
+  (alan oku) p dersek,
+  (p 8 artı) ((p oku) 1 eksi) boş-liste argüman-listesi.
+
+(p tam-sayı) (k tam-sayı) (n tam-sayı) (çevre-anahtarı tam-sayısı),
+  (n 0 eşit) doğruysa, ((p sekiz) 61 eşit);
+  değilse, ((p sekiz) 0 eşit) doğruysa, 0;
+  değilse, ((p sekiz) (k sekiz) eşit) doğruysa,
+    ((p 1 artı) (k 1 artı) (n 1 eksi) çevre-anahtarı);
+  değilse, 0.
+
+(p tam-sayı) (k tam-sayı) (n tam-sayı) (çevrede-ara tam-sayısı),
+  (p oku) s dersek,
+  (s 0 eşit) doğruysa, 0;
+  değilse, (s k n çevre-anahtarı) doğruysa, ((s (n 1 artı) artı) sıfırlı-metin);
+  değilse, (p 8 artı) k n çevrede-ara.
+
+(s tam-sayı) (çevre tam-sayısı),
+  (alan oku) p dersek,
+  (p (((p oku) 2 artı) 8 çarp) artı) (s dizge-veri) (s dizge-boy) çevrede-ara.
+
+(* Türkçedeki noktalı ve noktasız i çiftleri ayrı eşlenir.
+   Latin, Yunan ve Kiril alfabelerinde ardışık çiftlerin sırası
+   ile iki blok arasındaki sabit farkı kullan. *)
+(c tam-sayı) (harf-büyük tam-sayısı),
+  (c 105 eşit) doğruysa, 304;
+  değilse, (c 305 eşit) doğruysa, 73;
+  değilse, (c 97 122 aralıkta) doğruysa, (c 32 eksi);
+  değilse, (c 128 küçük) doğruysa, c;
+  değilse, (c 224 246 aralıkta) doğruysa, (c 32 eksi);
+  değilse, (c 248 254 aralıkta) doğruysa, (c 32 eksi);
+  değilse, (c 255 eşit) doğruysa, 376;
+  değilse, (c 223 eşit) doğruysa, 83;
+  değilse, (c 256 311 aralıkta) doğruysa, (c (c 1 ve) eksi);
+  değilse, (c 313 328 aralıkta) doğruysa, (c ((c 1 artı) 1 ve) eksi);
+  değilse, (c 330 375 aralıkta) doğruysa, (c (c 1 ve) eksi);
+  değilse, (c 377 382 aralıkta) doğruysa, (c ((c 1 artı) 1 ve) eksi);
+  değilse, (c 962 eşit) doğruysa, 931;
+  değilse, (c 945 971 aralıkta) doğruysa, (c 32 eksi);
+  değilse, (c 1072 1103 aralıkta) doğruysa, (c 32 eksi);
+  değilse, (c 1104 1119 aralıkta) doğruysa, (c 80 eksi);
+  değilse, c.
+
+(c tam-sayı) (harf-küçük tam-sayısı),
+  (c 73 eşit) doğruysa, 305;
+  değilse, (c 304 eşit) doğruysa, 105;
+  değilse, (c 65 90 aralıkta) doğruysa, (c 32 artı);
+  değilse, (c 128 küçük) doğruysa, c;
+  değilse, (c 192 214 aralıkta) doğruysa, (c 32 artı);
+  değilse, (c 216 222 aralıkta) doğruysa, (c 32 artı);
+  değilse, (c 376 eşit) doğruysa, 255;
+  değilse, (c 7838 eşit) doğruysa, 223;
+  değilse, (c 256 311 aralıkta) doğruysa, (c 1 veya);
+  değilse, (c 313 328 aralıkta) doğruysa, (c (c 1 ve) artı);
+  değilse, (c 330 375 aralıkta) doğruysa, (c 1 veya);
+  değilse, (c 377 382 aralıkta) doğruysa, (c (c 1 ve) artı);
+  değilse, (c 930 eşit) doğruysa, c;
+  değilse, (c 913 939 aralıkta) doğruysa, (c 32 artı);
+  değilse, (c 1040 1071 aralıkta) doğruysa, (c 32 artı);
+  değilse, (c 1024 1039 aralıkta) doğruysa, (c 80 artı);
+  değilse, c.
+
+(c tam-sayı) (büyük-mü tam-sayısı), ((c harf-küçük) c eşit) 0 eşit.
+(c tam-sayı) (küçük-mü tam-sayısı), ((c harf-büyük) c eşit) 0 eşit.
+(c tam-sayı) (rakam-mı tam-sayısı), c 48 57 aralıkta.
+
+(c tam-sayı) (harf-mi tam-sayısı),
+  (c 128 küçük) doğruysa, ((c 65 90 aralıkta) (c 97 122 aralıkta) veya);
+  değilse, (c büyük-mü) doğruysa, 1;
+  değilse, (c küçük-mü) doğruysa, 1;
+  değilse, (c 192 214 aralıkta) doğruysa, 1;
+  değilse, (c 216 246 aralıkta) doğruysa, 1;
+  değilse, (c 248 705 aralıkta) doğruysa, 1;
+  değilse, (c 1488 1514 aralıkta) doğruysa, 1;
+  değilse, (c 1568 1610 aralıkta) doğruysa, 1;
+  değilse, (c 12353 12438 aralıkta) doğruysa, 1;
+  değilse, (c 12449 12538 aralıkta) doğruysa, 1;
+  değilse, (c 13312 19903 aralıkta) doğruysa, 1;
+  değilse, (c 19968 40959 aralıkta) doğruysa, 1;
+  değilse, c 44032 55203 aralıkta.
+
+(c tam-sayı) (harf-rakam-mı tam-sayısı), (c harf-mi) (c rakam-mı) veya.
+
+(c tam-sayı) (boşluk-mu tam-sayısı),
+  (c 128 küçük) doğruysa, ((c 9 13 aralıkta) (c 32 eşit) veya);
+  değilse, (c 133 eşit) doğruysa, 1;
+  değilse, (c 160 eşit) doğruysa, 1;
+  değilse, (c 5760 eşit) doğruysa, 1;
+  değilse, (c 8192 8202 aralıkta) doğruysa, 1;
+  değilse, (c 8232 8233 aralıkta) doğruysa, 1;
+  değilse, (c 8239 eşit) doğruysa, 1;
+  değilse, (c 8287 eşit) doğruysa, 1;
+  değilse, c 12288 eşit.
+
+(p tam-sayı) (n tam-sayı) (noktalı tam-sayısı),
+  (n 2 küçük) doğruysa, 0;
+  değilse, ((p sekiz) 204 eşit) (((p 1 artı) sekiz) 135 eşit) ve.
+
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (i tam-sayı) (üst tam-sayı) (harf-çevir tam-sayısı),
+  (n 0 eşit) doğruysa, (q i metin-ölç);
+  değilse,
+    (p harf-oku) c dersek,
+    (c kod-boy) k dersek,
+    (q i artı) hedef dersek,
+    ((üst 0 eşit) (c 73 eşit) ve) u dersek,
+    (u ((p k artı) (n k eksi) noktalı) ve) doğruysa,
+      ((hedef 105 yaz) d dersek,
+       (p 3 artı) (n 3 eksi) q (i 1 artı) üst harf-çevir);
+    değilse, (üst (c 223 eşit) ve) doğruysa,
+      ((hedef 83 yaz) d dersek,
+       ((hedef 1 artı) 83 yaz) d dersek,
+       (p k artı) (n k eksi) q (i 2 artı) üst harf-çevir);
+    değilse,
+      (üst doğruysa, (c harf-büyük); değilse, c harf-küçük) h dersek,
+      (hedef h harf-koy) y dersek,
+      (p k artı) (n k eksi) q (i y artı) üst harf-çevir.
+
+(s tam-sayı) (metin-büyük tam-sayısı),
+  (s dizge-veri) (s dizge-boy) (((s dizge-uzunluk) 4 çarp) ayır) 0 1 harf-çevir.
+
+(s tam-sayı) (metin-küçük tam-sayısı),
+  (s dizge-veri) (s dizge-boy) (((s dizge-uzunluk) 4 çarp) ayır) 0 0 harf-çevir.
+
+(* Satırları ve sözcükleri sondan başa tara. Böylece her yeni
+   dilim liste başına eklenir ve kopyalama yapılmaz. *)
+(p tam-sayı) (n tam-sayı) (sonlu tam-sayı) (l tam-sayı) (satırları-ayır tam-sayısı),
+  (p n 10 son-bayt) i dersek,
+  (i 1 artı) a dersek,
+  ((n a büyük) doğruysa, ((((p n artı) 1 eksi) sekiz) 13 eşit); değilse, 0) b dersek,
+  ((n a eksi) (sonlu b ve) eksi) k dersek,
+  (((p a artı) k metin-ölç) l ekle) sonuç dersek,
+  (i 0 küçük) doğruysa, sonuç; değilse, p i 1 sonuç satırları-ayır.
+
+(s tam-sayı) (metin-satır tam-sayısı),
+  (s dizge-boy) n dersek,
+  (n 0 eşit) doğruysa, boş-liste;
+  değilse,
+    (s dizge-veri) p dersek,
+    ((((p n artı) 1 eksi) sekiz) 10 eşit) sonlu dersek,
+    p (n sonlu eksi) sonlu boş-liste satırları-ayır.
+
+(p tam-sayı) (a tam-sayı) (b tam-sayı) (l tam-sayı) (söz-ekle tam-sayısı),
+  (b a büyük) doğruysa, (((p a artı) (b a eksi) metin-ölç) l ekle);
+  değilse, l.
+
+(p tam-sayı) (n tam-sayı) (son tam-sayı) (l tam-sayı) (sözleri-ayır tam-sayısı),
+  (n 0 eşit) doğruysa, (p 0 son l söz-ekle);
+  değilse,
+    (p (n 1 eksi) önceki-harf) i dersek,
+    (((p i artı) harf-oku) boşluk-mu) doğruysa,
+      (p i i (p n son l söz-ekle) sözleri-ayır);
+    değilse, p i son l sözleri-ayır.
+
+(s tam-sayı) (metin-söz tam-sayısı),
+  (s dizge-veri) (s dizge-boy) (s dizge-boy) boş-liste sözleri-ayır.

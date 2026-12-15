@@ -1,0 +1,187 @@
+(* TRmorph'un yüzey biçimlerini kabul eden otomat. Her satır dört
+   basılabilir ASCII işaretinden ve bir satır sonundan oluşur.
+   Önce durumlar, sonra her durum için işaret sırasına göre geçişler
+   yer alır. Boşluk, harf tüketmeyen geçiş işaretidir. *)
+(t dizge) (n tam-sayı) (işaret-sayısı tam-sayısı),
+  (t'nin n'de öğesi) yokluksa, 0;
+  a'nın varlığıysa, a'nın tam-sayı-hali.
+
+(x tam-sayı) (y tam-sayı) (ek-çarpım tam-sayısı),
+  x'le y'nin çarpımı.
+
+(* 33 ile 126 arasındaki üç basamak, en büyük basamak başta. *)
+(t dizge) (n tam-sayı) (üçlü-değer tam-sayısı),
+  (t (n 1 ek-toplam) işaret-sayısına) a dersek,
+  (t (n 2 ek-toplam) işaret-sayısına) b dersek,
+  (t (n 3 ek-toplam) işaret-sayısına) c dersek,
+  (((a 8836 ek-çarpım) (b 94 ek-çarpım) ek-toplam) c ek-toplam) -294723 ek-toplam.
+
+(* Simgeler, sözlükteki alfabe sırasındadır. *)
+(x dizge) (a dizge) (i tam-sayı) (harf-sırası tam-sayısı),
+  a ""se, -1;
+  değilse,
+    (x (a ilk-harf) aynı) doğruysa, i;
+    değilse, x (a artık) (i 1 ek-toplam) harf-sırası.
+
+(x dizge) (işaret-sırası tam-sayısı),
+  (x 0 işaret-sayısına) i dersek,
+  (i'nin 91'den küçüklüğü) doğruysa, i -32 ek-toplam;
+  değilse,
+    (i'nin 123'ten küçüklüğü) doğruysa, i -38 ek-toplam;
+    değilse, (x ilk-harf) "ÁÂÇÎÖÛÜáâäçèéêíîñóôöûüþĞğĤİıōŞşʼ χಠっ" 85 harf-sırası.
+
+(* Alt sınır. Aynı işareti tüketen birden fazla geçiş olabilir. *)
+(t dizge) (k tam-sayı) (a tam-sayı) (b tam-sayı) (geçiş-yeri tam-sayısı),
+  (a'nın b'den küçüklüğü) doğruysa,
+    ((a b ek-toplamının) 2'ye bölümüne) m dersek,
+    (t (m 5 ek-çarpım) işaret-sayısına) h dersek,
+    (h'nin k'den küçüklüğü) doğruysa, t k (m 1 ek-toplam) b geçiş-yeri;
+    değilse, t k a m geçiş-yeri;
+  değilse, a.
+
+(* Bir durumun ilk işareti kabul bitini ve en fazla 46 geçişi kodlar.
+   Daha geniş durumların sınırı bir sonraki satırdan alınır. *)
+(t dizge) (i tam-sayı) (a tam-sayı) (sayı tam-sayı) (geçiş-sonu tam-sayısı),
+  sayı 46'ysa, t (i 5 ek-toplam) üçlü-değer;
+  değilse, a sayı ek-toplam.
+
+(t dizge) (x dizge) (a tam-sayı) (b tam-sayı) (k tam-sayı) (seçenek doğruluğu),
+  (a'nın b'den küçüklüğü) doğruysa,
+    (a 5 ek-çarpımına) i dersek,
+    (t i işaret-sayısına) h dersek,
+    (h'yle k'nın eşitliği) doğruysa,
+      (t i üçlü-değere) n dersek,
+      (t x n kabul) doğruysa, doğru;
+      değilse, t x (a 1 ek-toplam) b k seçenek;
+    değilse, yanlış;
+  değilse, yanlış.
+
+(* Önce bir harf tüketen yolları, sonra da boş geçişleri dene.
+   TRmorph'un boş geçişlerinde çevrim yoktur. *)
+(t dizge) (x dizge) (i tam-sayı) (durum tam-sayı) (adım doğruluğu),
+  (t i üçlü-değere) a dersek,
+  ((durum -33 ek-toplamının) 47'yle kalanına) sayı dersek,
+  (t i a sayı geçiş-sonuna) b dersek,
+  x ""se, t x a b 32 seçenek;
+  değilse,
+    (x işaret-sırasına) harf dersek,
+    (t harf a b geçiş-yerine) yeni dersek,
+    (t (x artık) yeni b harf seçenek) doğruysa, doğru;
+    değilse, t x a b 32 seçenek.
+
+(t dizge) (x dizge) (n tam-sayı) (kabul doğruluğu),
+  (n 5 ek-çarpımına) i dersek,
+  (t i işaret-sayısına) durum dersek,
+  x ""se,
+    (durumun 79'dan büyüklüğü) doğruysa, doğru;
+    değilse, t x i durum adım;
+  değilse, t x i durum adım.
+
+(x dizge) (t dizge) (sözlükte-var doğruluğu),
+  t x 0 kabul.
+
+(* Düzeltmeler sözlükte olmayanları eleyerek birer kez, Unicode
+   sırasıyla tutulur. *)
+(x dizge) (y dizge) (öncelik doğruluğu),
+  x ""se, doğru;
+  değilse,
+    y ""se, yanlış;
+    değilse,
+      (x 0 işaret-sayısına) a dersek,
+      (y 0 işaret-sayısına) b dersek,
+      (a'yla b'nin eşitliği) doğruysa, (x artık) (y artık) öncelik;
+      değilse, a'nın b'den küçüklüğü.
+
+(x dizge) (y dal listesi) (öneri-ek dal listesi),
+  y boşsa, [("" x yaprak)];
+  a'nın b'ye ekiyse,
+    (x (a veri) aynı) doğruysa, y;
+    değilse,
+      (x (a veri) öncelik) doğruysa, ("" x yaprağının) y'ye eki;
+      değilse, a'nın (x b öneri-ekine) eki.
+
+(x dizge) (t dizge) (y dal listesi) (aday dal listesi),
+  (x t sözlükte-var) doğruysa, x y öneri-ek;
+  değilse, y.
+
+(x dizge) (y dizge) (harfler dizge) (t dizge) (z dal listesi) (harf-deneme dal listesi),
+  harfler ""se, z;
+  değilse,
+    (harfler ilk-harfine) h dersek,
+    (([x, h, y]'nin metni) t z adaya) a dersek,
+    (([x, h, (y artık)]'nin metni) t a adaya) b dersek,
+    x y (harfler artık) t b harf-deneme.
+
+(x dizge) (y dizge) (t dizge) (z dal listesi) (öneriler dal listesi),
+  (x y "abcçdefgğhıijklmnoöprsştuüvyzqwx" t z harf-denemeye) a dersek,
+  y ""se, a;
+  değilse,
+    (y ilk-harfine) h dersek,
+    (y artığına) kalan dersek,
+    ((x kalan bağ) t a adaya) b dersek,
+    (([x, (kalan ilk-harf), h, (kalan artık)]'nin metni) t b adaya) c dersek,
+    (x h bağ) kalan t c öneriler.
+
+(x dizge) (t dizge) (y dal listesi) (n tam-sayı) (ek-öneri dal listesi),
+  n 0'sa, y;
+  değilse,
+    ((x 5 son-harf) ["nının","ninin","nunun","nünün"]'nin üyelik-denetimi) doğruysa,
+      (x 5 gövdesine) a dersek,
+      a t (a t y aday) (n -1 ek-toplam) ek-öneri;
+    değilse,
+      ((x 4 son-harf) ["ının","inin","unun","ünün"]'nin üyelik-denetimi) doğruysa,
+        (x 4 gövdesine) a dersek,
+        a t (a t y aday) (n -1 ek-toplam) ek-öneri;
+      değilse,
+        ((x 3 son-harf) ["nın","nin","nun","nün","den","dan","ten","tan"]'nin üyelik-denetimi) doğruysa,
+          (x 3 gövdesine) a dersek,
+          a t (a t y aday) (n -1 ek-toplam) ek-öneri;
+        değilse,
+          ((x 2 son-harf) ["ın","in","un","ün","de","da","te","ta"]'nin üyelik-denetimi) doğruysa,
+            (x 2 gövdesine) a dersek,
+            a t (a t y aday) (n -1 ek-toplam) ek-öneri;
+          değilse, y.
+
+(x dal listesi) (n tam-sayı) (öneri-metni dizgesi),
+  x boşsa, "?";
+  a'nın b'ye ekiyse,
+    n 0'sa, "?";
+    değilse, [", '", (a veri), "'", (b (n -1 ek-toplam) öneri-metni)]'nin metni.
+
+(x dal listesi) (öneri-iletisi dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    [" Şunlardan birini mi demek istediniz: '", (a veri), "'", (b 14 öneri-metni)]'nin metni.
+
+(x dizge) (t dizge) (sonraki dizge) (sözlük-önerisi dizgesi),
+  boşa y dersek,
+  (x bağ-eylem) doğruysa, "";
+  değilse,
+    sonraki ","ysa, ("" x t y öneriler) öneri-iletisi;
+    değilse, (x t y 4 ek-öneri) öneri-iletisi.
+
+(x dal listesi) (t dizge) (sonraki dizge) (g dizgeden dizgeye sözlük) (sözcük-denetim dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a verisine) ad dersek,
+    (a etiket) "ad"sa,
+      (sonraki [",", ")", "."]'nin üyelik-denetimi) doğruysa,
+        (ad "'" içerik) doğruysa, b t ad g sözcük-denetim;
+        değilse,
+          (ad sözcük-sonuna) kök dersek,
+          ((kökün uzunluğunun) 1'den büyüklüğü) doğruysa,
+            (g'de kökün karşılığı) yokluksa,
+              (kök t sözlükte-var) doğruysa,
+                (g'ye kökle kökün ekine) yeni dersek,
+                b t ad yeni sözcük-denetim;
+              değilse,
+                (kök t sonraki sözlük-önerisine) öneri dersek,
+                a (["'", kök, "' Türkçe bir kelime olarak tanınmadığı için burada kullanılamaz.", öneri]'nin metni) sözdizim;
+            değilse, b t ad g sözcük-denetim;
+          değilse, b t ad g sözcük-denetim;
+      değilse, b t ad g sözcük-denetim;
+    değilse, b t ad g sözcük-denetim.
+
+(x dizge) (tablo dizge) (sözlük-denetim dizgesi),
+  boş-sözlüğe g dersek,
+  (x sözcükler) tablo "" g sözcük-denetim.

@@ -1,0 +1,208 @@
+(* Bildirim ve çağrı denetimi. Belirsiz tipte kalan çağrıların
+   aşırı yüklemesi çalışma zamanındaki somut değere göre seçilir. *)
+(x dizge) (yinelenen dal listesi) (çakışma doğruluğu),
+  ((yinelenen x arama) veri) ""se, yanlış;
+  değilse, doğru.
+
+(x dal listesi) (tekrar dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    ((a veri) b çakışma) doğruysa, a veri;
+    değilse, b tekrar.
+
+(x dal listesi) (aranan dizge) (geçiş doğruluğu),
+  x boşsa, yanlış;
+  a'nın b'ye ekiyse,
+    ((a veri) aranan aynı) doğruysa, doğru;
+    değilse,
+      ((a dallar) aranan geçiş) doğruysa, doğru;
+      değilse, b aranan geçiş.
+
+(x dizge) (baş dal listesi) (bildirilmiş doğruluğu),
+  baş boşsa, yanlış;
+  a'nın b'ye ekiyse,
+    (a etiket) "("sa,
+      (x (a dallar) bildirilmiş) doğruysa, doğru;
+      değilse, x b bildirilmiş;
+    değilse,
+      ((a veri) x aynı) doğruysa, doğru;
+      değilse,
+        (((a veri) bağlayıcı) x aynı) doğruysa, doğru;
+        değilse, x b bildirilmiş.
+
+(x dal listesi) (baş dal listesi) (tip-parametre dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a veri) "bir"se, b baş alan-denetim;
+    değilse, b baş tip-parametre.
+
+(x dal listesi) (baş dal listesi) (alan-denetim dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    ((a veri) bağlayıcısına) ad dersek,
+    (ad baş bildirilmiş) doğruysa, b baş tip-parametre;
+    değilse,
+      ad "öğe"yse, a "öğe tanınmıyor." uyarı;
+      değilse,
+        (ad'ın uzunluğu) 1'se,
+          a (["'", ad, "' tip parametresi tanımlanmamış."]'nin metni) sözdizim;
+        değilse, b baş tip-parametre.
+
+(x dal listesi) (tip-denetim dizgesi),
+  (x "ya" önceye) baş dersek,
+  (x "ya" sonraya) alan dersek,
+  (alan baş-veri) "da"ysa, (alan ön) "\"ya da\" yalnızca çok yapkılı tiplerin son yapkısında kullanılabilir." sözdizim;
+  değilse,
+    (alan "olabilir" sonra) boşsa, alan baş tip-parametre;
+    değilse, (x ardıl) "Burada tip tanımı bekleniyordu." sözdizim.
+
+(x dal listesi) (etkili doğruluğu),
+  x boşsa, yanlış;
+  a'nın b'ye ekiyse,
+    (a etiket) "("sa,
+      ((a dallar) etkili) doğruysa, doğru;
+      değilse, b etkili;
+    değilse,
+      (((a veri) yüklem) eylem) doğruysa, doğru;
+      değilse,
+        ((a veri) ["sayı-çek","oku","yaz"]'nin üyelik-denetimi) doğruysa, doğru;
+        değilse, b etkili.
+
+(x dal) (t dizgeden dala sözlük) (iş-denetim dizgesi),
+  (x imzasına) belge dersek,
+  (belge dallarına) g dersek,
+  (((x dallar) ardıl) dallarına) gövde dersek,
+  (((x dallar) son-dal) dallarına) başlık dersek,
+  (belge girinti) 1'se,
+    (belge verisine) ad dersek,
+    (t'de adın karşılığı) yokluksa,
+      (ad ["sürücü-bilgisi","dosya-üret","hata-bildir"]'nin üyelik-denetimi) doğruysa, "";
+      değilse, (başlık son-dal) ([ad, " için yerleşik fonksiyon uygulanmamış."]'nin metni) uyarı;
+    değilse, "";
+  3'se, "";
+  değilse,
+    (g tekrar) ""se,
+      (gövde etkili) doğruysa, (gövde son-dal) "bu ifade etkili bağlamda kullanılmalı." uyarı;
+      değilse,
+        (belge girinti) 5'se, "";
+        değilse,
+          ((g ön) etiket) "sayının"sa,
+            ((gövde "eşitlik" hata-yeri) veri) ""se, ((gövde "eşitli" hata-yeri) uygunsuz) veri;
+            değilse, ((gövde "eşitlik" hata-yeri) uygunsuz) veri;
+          değilse,
+            ((g ardıl) etiket) "işleviyle"yse,
+              (gövde "ilk" odak) "Argüman tipi uyuşmuyor: beklenen tip işlev, bulunan tip işlevi" uyarı;
+            değilse, "";
+    değilse, (başlık ön) "argüman adı tekrar edilemez." uyarı.
+
+(* Değerin türü, tüm sağ taraf çözümlendikten sonra bilinir. *)
+(x dal) (değer dal) (değer-denetim dizgesi),
+  ((((x dallar) son-dal) dallar) son-dalına) başlık dersek,
+  (başlık etiket) "("sa,
+    ((başlık dallar) kuyruğuna) tür dersek,
+    (tür tipine) beklenen dersek,
+    (değer etiketine) bulunan dersek,
+    bulunan ""se, "";
+    "!"se, "";
+    değilse,
+      (bulunan beklenen aynı) doğruysa, "";
+      değilse,
+        (tür ön) (["Tip ataması uyuşmuyor: beklenen tip ", beklenen, ", bulunan tip ", bulunan]'nin metni) uyarı;
+  değilse, "".
+
+(x dal listesi) (t dizgeden dala sözlük) (bildirim-denetim dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a girinti) 1'se, b t bildirim-denetim;
+    değilse,
+      (a etiket) "tip"se,
+        (((a imza) dallar) tip-denetimine) sorun-metni dersek,
+        sorun-metni ""se, b t bildirim-denetim;
+        değilse, sorun-metni;
+      "iş"se,
+        (a t iş-denetimine) sorun-metni dersek,
+        sorun-metni ""se, b t bildirim-denetim;
+        değilse, sorun-metni;
+      değilse, b t bildirim-denetim.
+
+(x dal) (y dal listesi) (uyuşma dizgesi),
+  (x verisine) ad dersek,
+  (y önüne) ilk dersek,
+  (y ardılına) ikinci dersek,
+  (ilk haline) d dersek,
+  (ikinci haline) e dersek,
+  (ilk etiketine) tür dersek,
+  y boşsa, "";
+  değilse,
+    ad "yaz"sa,
+      (y adedi) 1'se,
+        tür "!"se, "";
+        "geçersiz"se, "geçersiz argüman";
+        "sabit-doğruluk"sa, "doğruluk doğrudan yazılamaz.";
+        değilse,
+          d "bel"se, "";
+          değilse,
+            ((ilk veri) "v_" başlama) doğruysa, "";
+            değilse, "yazmak için belirtme hâli bekleniyor.";
+      değilse, "";
+    "ek"se,
+      d "bel"se, "ek için uygun bir örnek bulunamadı.";
+      değilse,
+        tür "!"se, "ek için uygun bir örnek bulunamadı.";
+        değilse, "";
+    "fark"sa,
+      d "gen"se,
+        e "gen"se, "fark için bir araç hâli bekleniyor.";
+        değilse, "";
+      değilse, "";
+    "toplam"sa,
+      (y adedi) 2'yse,
+        d ""se,
+          e ""se, "toplam için argüman hâlleri uyuşmuyor.";
+          değilse, "";
+        değilse, "";
+      değilse, "";
+    değilse,
+      (x girinti) 2'yse,
+        (x dallar) boşsa, [ad, " için uygun bir örnek bulunamadı."]'nin metni;
+        değilse, "";
+      4'se, x y işlev-denetim;
+      değilse,
+        (x dallarına) g dersek,
+        (x girinti) 1'se, "";
+        değilse,
+          (g adedi) 1'se,
+            ((g ön) etiket) "tam-sayı"ysa,
+              tür "dizge"yse,
+                (ad "ne" bitiş) doğruysa, [(ad 2 gövde), "'n için uygun bir tanım bulunamadı."]'nin metni;
+                değilse, [ad, " için uygun bir tanım bulunamadı."]'nin metni;
+              değilse, "";
+            değilse, "";
+          değilse,
+            (g adedi) 2'yse,
+              (y adedi) 2'yse,
+                (x girinti) 0'ysa,
+                  ((ikinci etiket) "liste" başlama) doğruysa,
+                    (((g ardıl) etiket) "liste" başlama) doğruysa, "";
+                    değilse,
+                      (((g ön) etiket) "liste" başlama) doğruysa, "";
+                      değilse, "yapı";
+                  değilse, "";
+                değilse, "";
+              değilse, "";
+            değilse, "".
+
+(x dal) (y dal listesi) (işlev-denetim dizgesi),
+  (x etiket) "iş"se,
+    (((x dallar) ardıl) dallarına) alan dersek,
+    ((alan baş-veri) durum-kodu) "gen"se,
+      ((y ön) hal) ""se,
+        ((alan baş-veri) "'" içerik) doğruysa, "işlevin ilk argümanında ilgi hâli bekleniyor.";
+        değilse, "";
+      değilse,
+        (((y ardıl) etiket) "liste:" başlama) doğruysa,
+          (((alan ardıl) veri) çıplağına) ad dersek,
+          ["Argüman tipi uyuşmuyor: beklenen tip ", ad, ", bulunan tip ", ad, " listesi"]'nin metni;
+        değilse, "";
+    değilse, "";
+  değilse, "".

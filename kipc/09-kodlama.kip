@@ -1,0 +1,107 @@
+(* Birden çok baytlı sayılarda en düşük anlamlı bayt önce yazılır.
+   Bir kod parçası uzunluğu, ikilik veriyi ve varsa adres düzeltmesini taşır. *)
+(x tam-sayı) (y tam-sayı) (eksi-değer tam-sayısı),
+  x'le y'nin farkı.
+
+(x tam-sayı) (y tam-sayı) (çarp-değer tam-sayısı),
+  x'le y'nin çarpımı.
+
+(x tam-sayı) (y tam-sayı) (böl-değer tam-sayısı),
+  x'in y'ye bölümü.
+
+(x tam-sayı) (y tam-sayı) (mod-değer tam-sayısı),
+  x'in y'yle kalanı.
+
+(x dizge) (sayı-değeri tam-sayısı),
+  (x'in tam-sayı-hali) yokluksa, 0;
+  n'nin varlığıysa, n.
+
+(x tam-sayı) (rakam-yazısı dizgesi),
+  ("0123456789abcdef" x atım) ilk-harf.
+
+(x tam-sayı) (sekizli dizgesi),
+  ((x 16 böl-değer) rakam-yazısı) ((x 16 mod-değer) rakam-yazısı) bağ.
+
+(x tam-sayı) (n tam-sayı) (ikilik dizgesi),
+  n 0'sa, "";
+  değilse,
+    (((x 256 mod-değer) 256 ek-toplam) 256 mod-değerine) a dersek,
+    ((x a eksi-değer) 256 böl-değerine) b dersek,
+    (a sekizli) (b (n -1 ek-toplam) ikilik) bağ.
+
+(x tam-sayı) (dört-sekizli dizgesi),
+  x 4 ikilik.
+
+(x tam-sayı) (sekiz-sekizli dizgesi),
+  x 8 ikilik.
+
+(x tam-sayı) (devam-sekizli dizgesi),
+  ((x 64 mod-değer) 128 ek-toplam) sekizli.
+
+(x tam-sayı) (harf-sekizli dizgesi),
+  (x'in 128'den küçüklüğü) doğruysa, x sekizli;
+  değilse,
+    (x 64 böl-değerine) a dersek,
+    (x'in 2048'den küçüklüğü) doğruysa, ((a 192 ek-toplam) sekizli) (x devam-sekizli) bağ;
+    değilse,
+      (a 64 böl-değerine) b dersek,
+      (x'in 65536'dan küçüklüğü) doğruysa,
+        [((b 224 ek-toplam) sekizli), (a devam-sekizli), (x devam-sekizli)]'nin metni;
+      değilse,
+        [(((b 64 böl-değer) 240 ek-toplam) sekizli), (b devam-sekizli), (a devam-sekizli), (x devam-sekizli)]'nin metni.
+
+(x dizge) (harf-sayı tam-sayısı),
+  (x'in başı) yokluksa, 0;
+  h'nin varlığıysa, h'nin tam-sayı-hali.
+
+(x dizge) (sekizliler dizgesi),
+  x ""se, "";
+  değilse, ((x harf-sayı) harf-sekizli) ((x artık) sekizliler) bağ.
+
+(x dizge) (kaçış dizgesi),
+  x "n"se, "\n";
+  "t"yse, "\t";
+  "r"yse, "\r";
+  değilse, x.
+
+(x dizge) (çözüm dizgesi),
+  x ""se, "";
+  değilse,
+    (x ilk-harf) "\\"sa, (((x artık) ilk-harf) kaçış) ((x 2 atım) çözüm) bağ;
+    değilse, (x ilk-harf) ((x artık) çözüm) bağ.
+
+(x dizge) (alıntı-değeri dizgesi),
+  ((x artık) 1 gövde) çözüm.
+
+(x dizge) (sekizli-boy tam-sayısı),
+  (x'in uzunluğuna) n dersek, n 2 böl-değer.
+
+(x dizge) (kod dalı),
+  "" x (x sekizli-boy) [] ağacı.
+
+(x dal listesi) (toplam-boy tam-sayısı),
+  x boşsa, 0;
+  a'nın b'ye ekiyse, (a girinti) (b toplam-boy) ek-toplam.
+
+(x dal listesinin) (dizim dalı),
+  "" "" (x toplam-boy) x ağacı.
+
+(x dizge) (yer-kodu dalı),
+  "adres" x 4 [] ağacı.
+
+(x dizge) (yazı-kodu dalı),
+  (x sekizlilere) y dersek,
+  (y sekizli-boyuna) n dersek,
+  "dizge" (([(n sekiz-sekizli), ((x'in uzunluğu) sekiz-sekizli), y]'nin metni) "" bağ) (n 39 ek-toplam) [] ağacı.
+
+(x dizge) (y dal listesi) (işlem dalı),
+  "işlem" x y düğüm.
+
+(x dizge) (sabit-metin dalı),
+  "dizge" x yaprak.
+
+(x tam-sayı) (sabit-rakam dalı),
+  "sayı" (x sayı-metni) yaprak.
+
+(x dizge) (değişken-ad dalı),
+  "ad" x yaprak.

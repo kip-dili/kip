@@ -1,0 +1,189 @@
+(* Örüntü derlemesi, sınama ifadesini, alan bağlamalarını ve bu
+   bağlamaların görünür olduğu yerel tip ortamını birlikte üretir. *)
+(x dal) (y dal) (ortak dalı),
+  ((x dallar) kuyruğuna) a dersek,
+  ((y dallar) kuyruğuna) b dersek,
+  ("koşul" "" 0 [(x imza), (y imza), (0 sabit-rakam)] ağacına) z dersek,
+  "" "" 0 (z'nin (a b dizi-bağına) eki) ağacı.
+
+(x dal) (sınama dalı),
+  "" "" 0 [x] ağacı.
+
+(x dal listesi) (d dizge) (n tam-sayı) (sıra tam-sayısı),
+  x boşsa, -1;
+  a'nın b'ye ekiyse,
+    ((a hal) d aynı) doğruysa, n;
+    değilse, b d (n 1 ek-toplam) sıra.
+
+(x dal listesi) (p dal) (z dal listesi) (n tam-sayı) (t dizgeden dala sözlük) (parçalar dalı),
+  x boşsa, (1 sabit-rakam) sınama;
+  a'nın b'ye ekiyse,
+    (a veri) "bir"se, b p z n t parçalar;
+    değilse,
+      ((a son-takım) durum-koduna) d dersek,
+      (z d 0 sıraya) j dersek,
+      ((j -1'se, n; değilse,
+         (z d 0 sıra) 0'sa,
+            ((z kuyruk) d 0 sıra) -1'se, j;
+            değilse, n;
+         değilse, j) 0 ek-toplamına) k dersek,
+      ("öge-al" [p, (k sabit-rakam)]'nin komutuna) alan dersek,
+      (a açılımına) öbek dersek,
+      (öbek alan t örüntüsüne) ilk dersek,
+      ilk (b p z (n 1 ek-toplam) t parçalar) ortak.
+
+(x dal listesi) (p dal) (t dizgeden dala sözlük) (örüntü dalı),
+  (x son-dalına) son dersek,
+  (son etiket) "("sa, (son dallar) p t örüntü;
+  "ad"sa,
+    ((son veri) koşul-köküne) sözcük dersek,
+    boşa y dersek,
+    (sözcük y t çekimine) ad dersek,
+    (ad imzasına) belge dersek,
+    (belge girinti) 2'yse,
+      ("yapkı-mı" [p, ((ad veri) sabit-metin)]'nin komutuna) koşul-dalı dersek,
+      (belge dallarına) z dersek,
+      (x başlangıcına) alt dersek,
+      (koşul-dalı sınama) (alt p z 0 t parçalar) ortak;
+    değilse,
+      (sözcük bağlayıcısına) isim dersek,
+      "" "" 0 [(1 sabit-rakam), ("" isim 4 [p] ağacı)] ağacı;
+  değilse,
+    boşa y dersek,
+    (son y t tekiline) değer dersek,
+    ("denk" [p, (değer sonuç-kodu)]'nin komutu) sınama.
+
+(x dal listesi) (n tam-sayı) (gövde-son dal listesi),
+  (((x ";" önce) "," önce) son-dalına) baş dersek,
+  ((baş son-takım) koşul) doğruysa,
+    ((baş girintiyle) n'in eşitliği) doğruysa, x;
+    değilse, x n kol-son;
+  değilse, x n kol-son.
+
+(x dal listesi) (tür dizge) (bağ-türleri dal listesi),
+  (tür "liste:" başlama) doğruysa,
+    (x adedi) 2'yse,
+      ((tür ":" son-ek) (x baş-veri) 4 [] ağacına) a dersek,
+      (tür (x son-veri) 4 [] ağacına) b dersek, [a, b];
+    değilse, x;
+  değilse, x.
+
+(x dal listesi) (tür dizge) (t dizgeden dala sözlük) (kol-denetim dizgesi),
+  (x son-dalına) son dersek,
+  (son etiket) "ad"sa,
+    boşa y dersek,
+    (((son veri) koşul-kök) y t çekimine) ad dersek,
+    (ad imzasına) belge dersek,
+    (belge etiketine) köken dersek,
+    (belge girinti) 2'yse,
+      (x y t özne-var) doğruysa, "argüman adı tekrar edilemez";
+      değilse,
+        tür "tam-sayı"ysa,
+          (köken "liste"yse, "öğe listesi"; değilse, köken) "" bağa ad-tipi dersek,
+          [(ad veri), " yapkısı ", ad-tipi, " tipindendir, ancak burada tam-sayı bekleniyor"]'nin metni;
+        "doğruluk"sa,
+          köken "liste"yse, "Örüntülerin tipi doğruluk olmalı; bu yüzden yalnızca doğru, yanlış yapkılarını kullanabilirsiniz.";
+          değilse, "";
+        değilse, "";
+    değilse, "";
+  değilse, "".
+
+(x dal listesi) (ek-derinlik tam-sayısı),
+  x boşsa, 0;
+  a'nın b'ye ekiyse,
+    (a etiket) "("sa,
+      ((a dallar) son-verisine) ad dersek,
+      ((ad "ek" başlama) doğruysa,
+        ((a dallar) ek-derinlik) 1 ek-toplam;
+      değilse, 0) 0 ek-toplam;
+    değilse, b ek-derinlik.
+
+(x dal listesi) (tür dizge) (eksiklik doğruluğu),
+  (tür "liste:" başlama) doğruysa,
+    (x "değilse" geçiş) doğruysa, yanlış;
+    değilse,
+      (x "boşa" geçiş) doğruysa, yanlış;
+      değilse,
+        (x "ekiyse" geçiş) doğruysa,
+          (((x "," önce) ek-derinliğinin) 0'dan büyüklüğü) doğruysa, doğru;
+          değilse, ((x ";" sonra) "," önce) "ekine" geçiş;
+        değilse, yanlış;
+  değilse, yanlış.
+
+(x dal listesi) (y dal) (alan-atama dalı),
+  x boşsa, y;
+  a'nın b'ye ekiyse,
+    "bağ" ((a veri) değişken) 0 [(a imza), (b y alan-atama)] ağacı.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (n tam-sayı) (tür dizge) (kollar dalı),
+  x boşsa, "hata-ver" [("Eşleşmeyen örüntü" sabit-metin)]'nin komutu;
+  değilse,
+    ((x "," önce) açık-tipine) baş dersek,
+    (x "," sonraya) kalan dersek,
+    (kalan n gövde-sonuna) gövde dersek,
+    (kalan ((gövde adet) 1 ek-toplam) atlamaya) devam dersek,
+    (baş baş-veri) "değilse"yse,
+      (gövde y t ifade) sonuç-kodu;
+    değilse,
+      (baş ("q" değişken-ad) t örüntüsüne) sınama-dalı dersek,
+      ((sınama-dalı dallar) kuyruğuna) yeni dersek,
+      (baş tür t kol-denetimine) u dersek,
+      u ""se,
+        (yeni tekrarına) ikiz dersek,
+        ikiz ""se,
+          (yeni tür bağ-türlerine) eklenen dersek,
+          (eklenen y dizi-bağına) z dersek,
+          (yeni ((gövde z t ifade) sonuç-kodu) alan-atamaya) evet dersek,
+          "koşul" "" 0 [(sınama-dalı imza), evet, (devam y t n tür kollar)] ağacı;
+        değilse, "hata" ((baş ardıl) ("Örüntüde aynı bağlayıcı isim tekrar edilemez: " ikiz bağ) sözdizim) yaprak;
+      değilse,
+        u "argüman adı tekrar edilemez"se, "hata" ((baş ön) "Örüntüde argüman adı tekrar edilemez." sözdizim) yaprak;
+        değilse, "hata" ((baş son-dal) u uyarı) yaprak.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (özne-var doğruluğu),
+  (x son-dalına) son dersek,
+  (son etiket) "ad"sa,
+    boşa z dersek,
+    (((son veri) koşul-kök) z t çekimine) ad dersek,
+    ((((ad imza) dallar) adet) 1 ek-toplamına) n dersek,
+    (x adedinin) n'den büyüklüğü;
+  değilse, (x adedinin) 1'den büyüklüğü.
+
+(x dal) (a dal listesi) (y dal listesi) (t dizgeden dala sözlük) (yer dal) (dallanma dalı),
+  (((a "," önce) son-dal) girintisine) n dersek,
+  (x etiketine) tür dersek,
+  (a tür eksiklik) doğruysa, yer (a eksikler) tip-iletisi;
+  değilse, "" ("bağ" "q" 0 [(x sonuç-kodu), (a y t n tür kollar)] ağacı) "" ürün.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (eşleşme dalı),
+  (x "," önceye) a dersek,
+  ((a son-dal) son-takıma) son dersek,
+  (son koşul) doğruysa,
+    (a y t özne-var) doğruysa,
+      (x kuyruğuna) b dersek,
+      ((x ön) y t tekil) b y t (x ön) dallanma;
+    değilse,
+      (y baş-verisine) ad dersek,
+      (((y ön) etiket) ((ad değişken) değişken-ad) "" ürün) x y t (x ön) dallanma;
+  değilse,
+    (x "," sonraya) b dersek,
+    (a y t ifade) b y t (x ön) dallanma.
+
+(x tam-sayı) (harfler dizge) (kısa-liste dizgesi),
+  x 0'ysa, "boşa";
+  değilse,
+    (harfler ilk-harfine) h dersek,
+    ((h "a"ysa, "'nın "; değilse, "'nin ") "" bağa) ek dersek,
+    [h, ek, ((x -1 ek-toplam) (harfler artık) kısa-liste), " eki"]'nin metni.
+
+(n tam-sayı) (k tam-sayı) (eksik-liste dizgesi),
+  (n'in k'den büyüklüğü) doğruysa, ".";
+  değilse,
+    (n "abcdefghijklmn" kısa-listeye) ad dersek,
+    (n'le k'nin eşitliği) doğruysa, ad "." bağ;
+    değilse, [ad, ", ", ((n 1 ek-toplam) k eksik-liste)]'nin metni.
+
+(x dal listesi) (eksikler dizgesi),
+  (x baş-veri) "boşsa"ysa,
+    ["Eksik kalan örüntüler şunlar: ", (1 ((x ";" sonra) ek-derinlik) eksik-liste)]'nin metni;
+  değilse, ["Eksik kalan örüntüler şunlar: boş, ", (1 (x ek-derinlik) eksik-liste)]'nin metni.

@@ -1,0 +1,107 @@
+(* --test kipinde bildirim adları yalın biçimle ve iyelikle gösterilir. *)
+(x dizge) (uyum dizgesi),
+  x ""se, "i";
+  değilse,
+    (x 1 son-harf) "a"ysa, "ı";
+    "ı"ysa, "ı";
+    "e"yse, "i";
+    "i"yse, "i";
+    "o"ysa, "u";
+    "u"ysa, "u";
+    "ö"yse, "ü";
+    "ü"yse, "ü";
+    değilse, (x 1 gövde) uyum.
+
+(x dizge) (iyelik dizgesi),
+  (x 1 son-harfine) h dersek,
+  (x uyumuna) u dersek,
+  ("ıiuü" h içerik) doğruysa, x;
+  değilse,
+    ("aeoö" h içerik) doğruysa, [x, "s", u]'nin metni;
+    değilse,
+      (x "k" bitiş) doğruysa,
+        ((x'in uzunluğunun) 2'den büyüklüğü) doğruysa, [(x 1 gövde), "ğ", u]'nin metni;
+        değilse, x u bağ;
+      değilse, x u bağ.
+
+(x dizge) (ad-biçim dizgesi),
+  (x "-adı" bitiş) doğruysa, x 1 gövde;
+  değilse, x.
+
+(x dizge) (önceki dizge) (tip-biçim dizgesi),
+  x "grubun"sa, "grubunun";
+  "tam-sayının"sa,
+    (önceki ["bu","şu","o","x","y"]'nin üyelik-denetimi) doğruysa, x;
+    değilse, "tam-sayısının";
+  "tam-sayıyı"ysa,
+    (önceki ["bu","şu","o","x","y"]'nin üyelik-denetimi) doğruysa, x;
+    değilse, "tam-sayısını";
+  "c'nin"se, "cün";
+  "d'nin"se,
+    önceki "öteki"yse, "d'ü'nün";
+    değilse, "dün";
+  "d'siyle"yse, "dle";
+  değilse,
+    ((x 3 son-harf) ["nda","nde"]'nin üyelik-denetimi) doğruysa,
+      [(x 2 gövde), ((x 2 gövde) uyum), "n"]'nin metni;
+    değilse,
+      (x "ışıyla" bitiş) doğruysa, (x 4 gövde) "la" bağ;
+      değilse, x.
+
+(x dal listesi) (önceki dizge) (sözler dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    ((a veri) önceki tip-biçimine) ad dersek,
+    (a etiket) "("sa, ["(", ((a dallar) "" sözler), ")"]'nin metni;
+    değilse,
+      b boşsa, ad;
+      değilse, [ad, " ", (b ad sözler)]'nin metni.
+
+(x dal listesi) (parametre-biçim dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a dallarına) g dersek,
+    (g baş-verisine) ad dersek,
+    ((g kuyruk) ad sözlerine) tip-yazım dersek,
+    (g son-verisine) tür dersek,
+    (tür durum-kodu) "yer"se,
+      ["(", (ad ad-biçim), " ", tip-yazım, ") ", (b tamlayan-biçim)]'nin metni;
+    değilse, ["(", (ad ad-biçim), " ", tip-yazım, ") ", (b parametre-biçim)]'nin metni.
+
+(x dal listesi) (tamlayan-biçim dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a dallarına) g dersek,
+    (g son-verisine) ad dersek,
+    (ad durum-kodu) "bel"se,
+      (ad 2 gövdesine) kök dersek,
+      ["(", (g baş-veri), " ", kök, "n", (kök uyum), "n) ", (b parametre-biçim)]'nin metni;
+    değilse, x parametre-biçim.
+
+(x dizge) (tip-başlık dizgesi),
+  (x "sayı" bitiş) doğruysa, x;
+  değilse,
+    (x "sı" bitiş) doğruysa, x 2 gövde;
+    değilse,
+      (x "si" bitiş) doğruysa, x 2 gövde;
+      değilse,
+        (x durum-kodu) "bel"se, (x 1 gövde) sert;
+        değilse, x.
+
+(x dal) (bildirim dizgesi),
+  (x etiket) "tip"se, ((x veri) tip-başlık) " tipi tanımlandı." bağ;
+  "iş"se,
+    (((x dallar) son-dal) dallarına) başlık dersek,
+    ((başlık başlangıç) parametre-biçimine) baş dersek,
+    (x verisine) ad dersek,
+    ((başlık son-dal) etiket) "("sa,
+      [baş, (ad iyelik), " yüklendi."]'nin metni;
+    değilse,
+      (ad eylem) doğruysa, [baş, ad, " tanımlandı."]'nin metni;
+      değilse,
+        (baş "nin)" içerik) doğruysa, [baş, (ad iyelik), " tanımlandı."]'nin metni;
+        değilse,
+          (baş "den)" içerik) doğruysa, [baş, (ad iyelik), " tanımlandı."]'nin metni;
+          değilse, [baş, ad, " tanımlandı."]'nin metni;
+  değilse, "".
+

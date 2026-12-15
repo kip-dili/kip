@@ -1,0 +1,66 @@
+(x dal) (yer-bilgisi dalı),
+  (x etiket) "["se, "yer" "1" 1 [] ağacı;
+  değilse,
+    (x etiket) "("sa,
+      (x imzasına) ilk dersek,
+      (ilk yer-bilgisine) konum-dalı dersek,
+      "yer" (konum-dalı veri) ((konum-dalı girinti) -1 ek-toplam) [] ağacı;
+    değilse, (x dallar) son-dal.
+
+(x dal) (adres dizgesi),
+  (x yer-bilgisine) y dersek,
+  [(y veri), ":", ((y girinti) sayı-metni)]'nin metni.
+
+(x dal) (y dizge) (ileti dalı),
+  "!" ("hata" ((["\n!", (x adres), ": ", y, "\n"]'nin metni) "" bağ) yaprak) "" ürün.
+
+(x dal) (y dizge) (tip-iletisi dalı),
+  x ("Tip hatası: " y bağ) ileti.
+
+(x dal listesi) (ad dizge) (odak dalı),
+  x boşsa, "" "" yaprak;
+  a'nın b'ye ekiyse,
+    ((a veri) ad aynı) doğruysa, a;
+    değilse,
+      (a etiket) "("sa,
+        ((a dallar) ad odağına) y dersek,
+        (y veri) ""se, b ad odak;
+        değilse, y;
+      değilse, b ad odak.
+
+(x dal) (y dizge) (uyarı dizgesi),
+  (x y tip-iletisi) veri.
+
+(x dal) (y dizge) (sözdizim dizgesi),
+  (x ("Sözdizim hatası: " y bağ) ileti) veri.
+
+(x dal listesi) (bulunan dizge) (hata-yeri dalı),
+  x boşsa, "" "" yaprak;
+  a'nın b'ye ekiyse,
+    (a etiket) "("sa,
+      ((a dallar) bulunan hata-yerine) y dersek,
+      (y veri) ""se, b bulunan hata-yeri;
+      değilse, y;
+    değilse,
+      ((a veri) bulunan başlama) doğruysa, a;
+      değilse, b bulunan hata-yeri.
+
+(x dizge) (ilgi dizgesi),
+  (x 1 son-harfine) h dersek,
+  (x uyumuna) u dersek,
+  ("aeıioöuü" h içerik) doğruysa, [x, "n", u, "n"]'nin metni;
+  değilse, [x, u, "n"]'nin metni.
+
+(x dal) (uygunsuz dalı),
+  x (((x veri) ilgi) " için uygun bir tanım bulunamadı." bağ) tip-iletisi.
+
+(x dal) (bilinmeyen dalı),
+  (x verisine) ad dersek,
+  ((ad 4 son-harf) ["mayı","meyi"]'nin üyelik-denetimi) doğruysa, x "bu ifade etkili bağlamda kullanılmalı." tip-iletisi;
+  değilse,
+    (ad durum-kodu) "bel"se, x ((ad 1 gövde) " tanınmıyor." bağ) tip-iletisi;
+    değilse, x (ad " tanınmıyor." bağ) tip-iletisi.
+
+(x dal) (ilk-adres dizgesi),
+  (x etiket) "("sa, (x imza) ilk-adres;
+  değilse, x adres.

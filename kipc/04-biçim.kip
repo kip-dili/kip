@@ -1,0 +1,161 @@
+(* Hâl kodları. İyelikten sonra gelen kaynaştırma ünsüzü, baştaki
+   kesme ve bildirme eki, kökün kendisine başvurulduktan sonra çözülür. *)
+(x dizge) (durum-kodu dizgesi),
+  (x 2 son-harf) "le"yse, "ile";
+  "la"ysa, "ile";
+  "in"se, "gen";
+  "ın"sa, "gen";
+  "un"sa, "gen";
+  "ün"se, "gen";
+  değilse,
+    ((x 3 son-harf) ["dan","den","tan","ten"]'nin üyelik-denetimi) doğruysa, "ayr";
+    değilse,
+      ((x 2 son-harf) ["da","de","ta","te"]'nin üyelik-denetimi) doğruysa, "yer";
+      değilse,
+        (x 1 son-harf) "e"yse, "yön";
+        "a"ysa, "yön";
+        "i"yse, "bel";
+        "ı"ysa, "bel";
+        "u"ysa, "bel";
+        "ü"yse, "bel";
+        değilse, "".
+
+(x dizge) (sert dizgesi),
+  (x 1 son-harf) "ğ"se, (x 1 gövde) "k" bağ;
+  "d"yse, (x 1 gövde) "t" bağ;
+  "b"yse, (x 1 gövde) "p" bağ;
+  "c"yse, (x 1 gövde) "ç" bağ;
+  değilse, x.
+
+(x dizge) (zamir dizgesi),
+  (x "-metn" bitiş) doğruysa, (x 4 gövde) "metin" bağ;
+  değilse,
+    x "bun"sa, "bu";
+    "şun"sa, "şu";
+    "on"sa, "o";
+    "ism"se, "isim";
+    "metn"se, "metin";
+    "beyn"se, "beyin";
+    "cevab"sa, "cevap";
+    değilse, x.
+
+(x dizge) (çıplak dizgesi),
+  (x "'" içerik) doğruysa, x "'" ön-ek;
+  değilse, x.
+
+(x dizge) (bağlayıcı dizgesi),
+  (x'in uzunluğu) 1'se, x;
+  değilse,
+    (x "'" içerik) doğruysa, x "'" ön-ek;
+    değilse,
+      (x durum-kodu) "gen"se,
+        (x 2 gövdesine) y dersek,
+        (y 1 son-harf) "n"se,
+          ((y 2 son-harf) ["ın","in","un","ün","an","en"]'nin üyelik-denetimi) doğruysa, y 1 gövde;
+          değilse, y zamir;
+        değilse, y zamir;
+      "ile"yse,
+        (x 2 gövdesine) y dersek,
+        (y 1 son-harf) "y"se, y 1 gövde;
+        değilse,
+          ("aeıioöuü" (y 1 son-harf) içerik) doğruysa, x 1 gövde;
+          değilse, y zamir;
+      "yön"se,
+        (x 2 son-harf) "la"ysa, x 1 gövde;
+        değilse, (x 1 gövde) zamir;
+      "ayr"sa, (x 3 gövde) zamir;
+      değilse, x.
+
+(x dizge) (y dizge) (değişim dizgesi),
+  x ""se, "";
+  değilse,
+    (x ilk-harf) "-"sa, y ((x artık) y değişim) bağ;
+    değilse, (x ilk-harf) ((x artık) y değişim) bağ.
+
+(x dizge) (değişken dizgesi),
+  "v_" (x "_" değişim) bağ.
+
+(x dal listesi) (ad dizge) (arama dalı),
+  x boşsa, "" "" yaprak;
+  a'nın b'ye ekiyse,
+    ((a veri) ad aynı) doğruysa, a;
+    değilse, b ad arama.
+
+(x dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (bulgu dalı),
+  (yerel x aramasına) y dersek,
+  (y veri) ""se,
+    (tabloda x'in karşılığı) yokluksa, "" "" yaprak;
+    a'nın varlığıysa, a;
+  değilse, y.
+
+(x dizge) (durum dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (sınama dalı),
+  (x yerel tablo bulgusuna) a dersek,
+  (a veri) ""se, a;
+  değilse, durum (a veri) 0 [a] ağacı.
+
+(x dizge) (durum dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (kök-deneme dalı),
+  (x durum yerel tablo sınamasına) a dersek,
+  (a veri) ""se,
+    (x zamirine) y dersek,
+    (x y aynı) doğruysa,
+      (x sertine) z dersek,
+      (x z aynı) doğruysa, a;
+      değilse, z durum yerel tablo sınama;
+    değilse, y durum yerel tablo sınama;
+  değilse, a.
+
+(x dizge) (durum dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (iyelik-deneme dalı),
+  (x durum yerel tablo kök-denemesine) a dersek,
+  (a veri) ""se,
+    (x durum-kodu) "bel"se,
+      (x 1 gövdesine) y dersek,
+      (y durum yerel tablo kök-denemesine) b dersek,
+      (b veri) ""se,
+        (y 1 son-harf) "s"se, (y 1 gövde) durum yerel tablo kök-deneme;
+        değilse, b;
+      değilse, b;
+    değilse, a;
+  değilse, a.
+
+(x dizge) (durum dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (son-takım-deneme dalı),
+  (x durum yerel tablo iyelik-denemesine) a dersek,
+  (a veri) ""se,
+    ((x 1 son-harf) ["y","n","s"]'nin üyelik-denetimi) doğruysa,
+      (x 1 gövde) durum yerel tablo iyelik-deneme;
+    değilse, a;
+  değilse, a.
+
+(x dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (ek-deneme dalı),
+  (x "'" içerik) doğruysa,
+    (x "'" ön-ek) ((x "'" son-ek) durum-kodu) yerel tablo sınama;
+  değilse,
+    (x durum-koduna) d dersek,
+    d "gen"se, (x 2 gövde) d yerel tablo son-takım-deneme;
+    "ile"yse,
+      ((x 2 gövde) d yerel tablo son-takım-denemesine) a dersek,
+      (a veri) ""se,
+        ((x 2 gövde) eylem) doğruysa, (x 5 gövde) d yerel tablo sınama;
+        değilse,
+          ((x 1 gövde) "yön" yerel tablo sınamasına) öteki dersek,
+          (öteki veri) ""se, (x 4 gövde) d yerel tablo kök-deneme;
+          değilse, öteki;
+      değilse, a;
+    "yer"se, (x 2 gövde) d yerel tablo son-takım-deneme;
+    "ayr"sa, (x 3 gövde) d yerel tablo son-takım-deneme;
+    ""se, "" "" yaprak;
+    değilse, (x 1 gövde) d yerel tablo son-takım-deneme.
+
+(x dizge) (yerel dal listesi) (tablo dizgeden dala sözlük) (çekim dalı),
+  (x "" yerel tablo sınamasına) a dersek,
+  (a veri) ""se,
+    (x yüklemine) y dersek,
+    (y eylem) doğruysa, (y 3 gövde) "" yerel tablo sınama;
+    değilse,
+      (y bağ-eylem) doğruysa, (y 2 gövde) "" yerel tablo son-takım-deneme;
+      değilse,
+        (x y aynı) doğruysa, x yerel tablo ek-deneme;
+        değilse,
+          (y yerel tablo ek-denemesine) diğer dersek,
+          (diğer veri) ""se, y yerel tablo çekim;
+          değilse, diğer;
+  değilse, a.

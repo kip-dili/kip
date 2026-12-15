@@ -1,0 +1,56 @@
+(* Modüller kaynak sırasıyla açılır. Açılan dosyanın adı, özyinelemeli
+   bir yüklemede de aynı işi baştan yapmamak için önceden kaydedilir. *)
+(x dizge) (dizin dizgesi),
+  (x'in tersine) a dersek,
+  (a "/" son-ekine) b dersek,
+  (b'nin tersine) y dersek,
+  y "/" bağ.
+
+(x dal listesi) (yol-metni dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse, (a veri) (b yol-metni) bağ.
+
+(x dal listesi) (dosya-ad dizgesi),
+  (x yol-metnine) ad dersek,
+  ((ad 2 son-harf) ["yı","yi","yu","yü"]'nin üyelik-denetimi) doğruysa,
+    (ad 2 gövde) ".kip" bağ;
+  değilse, ((ad 1 gövde) sert) ".kip" bağ.
+
+(x dal listesi) (kütük dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a etiket) (a veri) 1 (a dallar) ağacına) öge dersek,
+    ögenin (b kütüğüne) eki.
+
+(x dal listesi) (kitaplık dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a girinti) 1'se, a'nın (b kitaplığına) eki;
+    değilse, b kitaplık.
+
+(x dal listesi) (y dal listesi) (z dal listesi) (kök dizge) (kitap dizge) kaynak-açmak,
+  x boşsa, z ters-dal;
+  a'nın b'ye ekiyse,
+    (a etiket) "yükle"yse,
+      (a verisine) ad dersek,
+      (ad y çakışma) doğruysa, b y z kök kitap kaynak-aç;
+      değilse,
+        (a'nın y'ye ekine) yeni dersek,
+        (kök ad bağına) yol dersek,
+        yerel için yoldan okuyup,
+        yerel m'nin varlığıysa,
+          (m ayrıştırmaya) g dersek,
+          (g b dizi-bağına) kalan dersek,
+          kalan yeni z kök kitap kaynak-aç;
+        yokluksa,
+          (kitap ad bağına) dosya dersek,
+          ortak için dosyadan okuyup,
+          ortak metnin varlığıysa,
+            ((metin ayrıştırma) kütüğüne) g dersek,
+            (g b dizi-bağına) kalan dersek,
+            kalan yeni z kök kitap kaynak-aç;
+          yokluksa,
+            [("hata" ("Modül bulunamadı: " ad bağ) yaprak)];
+    değilse,
+      (a'nın z'ye ekine) eklenen dersek,
+      b y eklenen kök kitap kaynak-aç.

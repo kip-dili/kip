@@ -1,0 +1,565 @@
+(* Kısa tam sayılar sözcüğün düşük bitinde 1 taşır. Büyük tam sayılar
+   [tür, eksi mi, uzunluk, basamaklar] düzenindedir. Basamaklar onluk,
+   düşük basamak önde ve birer bayttır. Sıfırın uzunluğu sıfırdır. *)
+
+(x tam-sayı) (küçük-sayı tam-sayısı),
+  (x 1 sol) 1 veya.
+
+(x tam-sayı) (kesir tam-sayısı),
+  (16 ayır) p dersek,
+  (p 3 koy) d dersek,
+  ((p 8 artı) x koy) u dersek,
+  p.
+
+(x tam-sayı) (sy-ters tam-sayısı),
+  0 x eksi.
+
+(x tam-sayı) (sy-mutlak tam-sayısı),
+  (x 0 küçük) doğruysa, x sy-ters; değilse, x.
+
+(x tam-sayı) (sy-eksi tam-sayısı),
+  (x 1 ve) doğruysa, x 0 küçük; değilse, (x 8 artı) oku.
+
+(x tam-sayı) (sy-boy tam-sayısı),
+  (x 16 artı) oku.
+
+(x tam-sayı) (sy-veri tam-sayısı),
+  (x 24 artı) oku.
+
+(x tam-sayı) (i tam-sayı) (sy-rakam tam-sayısı),
+  (i (x sy-boy) küçük) doğruysa, ((x sy-veri) i artı) sekiz; değilse, 0.
+
+(p tam-sayı) (n tam-sayı) (sy-kırp tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse, ((p (n 1 eksi) artı) sekiz) doğruysa, n;
+  değilse, p (n 1 eksi) sy-kırp.
+
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (sy-yap tam-sayısı),
+  (32 ayır) x dersek,
+  (x 1 koy) d dersek,
+  ((x 8 artı) (s (n 0 büyük) ve) koy) e dersek,
+  ((x 16 artı) n koy) u dersek,
+  ((x 24 artı) p koy) v dersek,
+  x.
+
+(p tam-sayı) (n tam-sayı) (a tam-sayı) (sy-daralt tam-sayısı),
+  (n 0 eşit) doğruysa, a;
+  değilse,
+    (n 1 eksi) j dersek,
+    p j ((a 10 çarp) ((p j artı) sekiz) artı) sy-daralt.
+
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (sy-paket tam-sayısı),
+  (p n sy-kırp) k dersek,
+  (k 19 büyük) doğruysa, p k s sy-yap;
+  değilse,
+    (p k 0 sy-daralt) a dersek,
+    (a 0 küçük) doğruysa, p k s sy-yap;
+    değilse, (a (4611686018427387903 s artı) büyük) doğruysa, p k s sy-yap;
+    değilse, ((s doğruysa, a sy-ters; değilse, a) küçük-sayı).
+
+(x tam-sayı) (çöz tam-sayısı),
+  (x 1 ve) doğruysa, x 1 sağ;
+  değilse, (x sy-eksi) doğruysa, -4611686018427387904;
+  değilse, 4611686018427387903.
+
+(p tam-sayı) (i tam-sayı) (a tam-sayı) (sy-dök tam-sayısı),
+  (a 0 eşit) doğruysa, i;
+  değilse,
+    ((p i artı) ((a 10 mod) sy-mutlak) yaz) d dersek,
+    p (i 1 artı) (a 10 böl) sy-dök.
+
+(a tam-sayı) (sy-uzat tam-sayısı),
+  (24 ayır) p dersek,
+  p (p 0 a sy-dök) (a 0 küçük) sy-yap.
+
+(a tam-sayı) (sy-kodla tam-sayısı),
+  ((a -4611686018427387904 küçük) (a 4611686018427387903 büyük) veya) doğruysa, a sy-uzat;
+  değilse, a küçük-sayı.
+
+(x tam-sayı) (sy-uzun tam-sayısı),
+  (x 1 ve) doğruysa, (x çöz) sy-uzat; değilse, x.
+
+(x tam-sayı) (sy-negatif tam-sayısı),
+  (x 1 ve) doğruysa, ((x çöz) sy-ters) sy-kodla;
+  değilse, (x sy-veri) (x sy-boy) ((x sy-eksi) 1 özel) sy-paket.
+
+(x tam-sayı) (sy-pozitif tam-sayısı),
+  (x sy-eksi) doğruysa, x sy-negatif; değilse, x.
+
+(a tam-sayı) (b tam-sayı) (sy-sıra tam-sayısı),
+  (a b büyük) (a b küçük) eksi.
+
+(a tam-sayı) (b tam-sayı) (n tam-sayı) (sy-karşı tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    (n 1 eksi) k dersek,
+    (((a k artı) sekiz) ((b k artı) sekiz) sy-sıra) d dersek,
+    d doğruysa, d; değilse, a b k sy-karşı.
+
+(x tam-sayı) (y tam-sayı) (sy-boy-sıra tam-sayısı),
+  ((x sy-boy) (y sy-boy) sy-sıra) d dersek,
+  d doğruysa, d; değilse, (x sy-veri) (y sy-veri) (x sy-boy) sy-karşı.
+
+(x tam-sayı) (y tam-sayı) (sy-karşılaştır tam-sayısı),
+  ((x y ve) 1 ve) doğruysa, x y sy-sıra;
+  değilse,
+    ((y sy-eksi) (x sy-eksi) sy-sıra) d dersek,
+    d doğruysa, d;
+    değilse, (x sy-eksi) doğruysa, (y sy-uzun) (x sy-uzun) sy-boy-sıra;
+    değilse, (x sy-uzun) (y sy-uzun) sy-boy-sıra.
+
+(* |a| >= |b|. Çıkarma, ters işaretli bir basamak toplamasıdır. *)
+(a tam-sayı) (b tam-sayı) (p tam-sayı) (i tam-sayı) (c tam-sayı) (m tam-sayı) (sy-topla tam-sayısı),
+  (i (a sy-boy) eşit) doğruysa, (p i artı) c yaz;
+  değilse,
+    (((a i sy-rakam) ((b i sy-rakam) m çarp) artı) c artı) u dersek,
+    ((p i artı) ((u 10 artı) 10 mod) yaz) d dersek,
+    a b p (i 1 artı) (((u 10 artı) 10 böl) 1 eksi) m sy-topla.
+
+(a tam-sayı) (b tam-sayı) (sy-birleştir tam-sayısı),
+  ((a b sy-boy-sıra) 0 küçük) doğruysa, b a sy-birleştir;
+  değilse,
+    ((a sy-boy) 1 artı) n dersek,
+    (n ayır) p dersek,
+    (((a sy-eksi) (b sy-eksi) eşit) doğruysa, 1; değilse, -1) m dersek,
+    (a b p 0 0 m sy-topla) d dersek,
+    p n (a sy-eksi) sy-paket.
+
+(x tam-sayı) (y tam-sayı) (sy-artı tam-sayısı),
+  ((x y ve) 1 ve) doğruysa, ((x çöz) (y çöz) artı) sy-kodla;
+  değilse, (x sy-uzun) (y sy-uzun) sy-birleştir.
+
+(x tam-sayı) (y tam-sayı) (sy-fark tam-sayısı),
+  ((x y ve) 1 ve) doğruysa, ((x çöz) (y çöz) eksi) sy-kodla;
+  değilse, x (y sy-negatif) sy-artı.
+
+(b tam-sayı) (p tam-sayı) (i tam-sayı) (r tam-sayı) (c tam-sayı) (sy-çarp-satır tam-sayısı),
+  (i (b sy-boy) eşit) doğruysa, (p i artı) c yaz;
+  değilse,
+    (p i artı) q dersek,
+    (((r (b i sy-rakam) çarp) (q sekiz) artı) c artı) u dersek,
+    (q (u 10 mod) yaz) d dersek,
+    b p (i 1 artı) r (u 10 böl) sy-çarp-satır.
+
+(a tam-sayı) (b tam-sayı) (p tam-sayı) (i tam-sayı) (sy-çarp-dizi tam-sayısı),
+  (i (a sy-boy) eşit) doğruysa, p;
+  değilse,
+    (b (p i artı) 0 (a i sy-rakam) 0 sy-çarp-satır) d dersek,
+    a b p (i 1 artı) sy-çarp-dizi.
+
+(x tam-sayı) (y tam-sayı) (sy-çarp-uzun tam-sayısı),
+  ((x sy-boy) (y sy-boy) artı) n dersek,
+  (x y (n ayır) 0 sy-çarp-dizi) n ((x sy-eksi) (y sy-eksi) özel) sy-paket.
+
+(x tam-sayı) (y tam-sayı) (sy-çarpım tam-sayısı),
+  ((x 1 eşit) (y 1 eşit) veya) doğruysa, 1;
+  değilse, (((x y ve) 1 ve) (((4611686018427387903 ((y çöz) sy-mutlak) böl) ((x çöz) sy-mutlak) küçük) 1 özel) ve) doğruysa,
+    ((x çöz) (y çöz) çarp) küçük-sayı;
+  değilse, (x sy-uzun) (y sy-uzun) sy-çarp-uzun.
+
+(* Uzun bölmede kalan bölenden küçükken soldan yeni bir basamak
+   indirilir. İşaretler farklıysa düzeltme bölümün tabanını verir. *)
+(p tam-sayı) (b tam-sayı) (n tam-sayı) (i tam-sayı) (c tam-sayı) (sy-düş tam-sayısı),
+  (i n eşit) doğruysa, 0;
+  değilse,
+    (p i artı) q dersek,
+    ((((q sekiz) (b i sy-rakam) eksi) c eksi) 10 artı) d dersek,
+    (q (d 10 mod) yaz) y dersek,
+    p b n (i 1 artı) (d 10 küçük) sy-düş.
+
+(p tam-sayı) (b tam-sayı) (n tam-sayı) (k tam-sayı) (sy-indir tam-sayısı),
+  (p n sy-kırp) m dersek,
+  (m (b sy-boy) sy-sıra) f dersek,
+  (f doğruysa, f; değilse, p (b sy-veri) m sy-karşı) d dersek,
+  (d 0 küçük) doğruysa, k;
+  değilse,
+    (p b m 0 0 sy-düş) u dersek,
+    p b m (k 1 artı) sy-indir.
+
+(p tam-sayı) (b tam-sayı) (q tam-sayı) (n tam-sayı) (sy-uzun-böl tam-sayısı),
+  (n 0 eşit) doğruysa, q;
+  değilse,
+    (n 1 eksi) i dersek,
+    ((b sy-boy) 1 artı) k dersek,
+    ((q i artı) ((p i artı) b k 0 sy-indir) yaz) d dersek,
+    p b q i sy-uzun-böl.
+
+(a tam-sayı) (b tam-sayı) (modül tam-sayı) (sy-böl-uzun tam-sayısı),
+  (a sy-boy) n dersek,
+  (b sy-boy) m dersek,
+  ((n 1 artı) ayır) p dersek,
+  (n ayır) q dersek,
+  (p (a sy-veri) n kopya) d dersek,
+  (p b q ((n m küçük) doğruysa, 0; değilse, (n m eksi) 1 artı) sy-uzun-böl) u dersek,
+  (p n (a sy-eksi) sy-paket) r dersek,
+  ((a sy-eksi) (b sy-eksi) özel) s dersek,
+  ((r 1 eşit) 1 özel) düzelt dersek,
+  modül doğruysa,
+    ((s düzelt ve) doğruysa, r ((b sy-veri) m (b sy-eksi) sy-paket) sy-artı; değilse, r);
+  değilse,
+    (q n s sy-paket) bölüm dersek,
+    (s düzelt ve) doğruysa, bölüm 3 sy-fark; değilse, bölüm.
+
+(x tam-sayı) (y tam-sayı) (m tam-sayı) (sy-bölüm tam-sayısı),
+  (y 1 eşit) doğruysa, 1;
+  değilse, (((x y ve) 1 ve) 0 eşit) doğruysa, (x sy-uzun) (y sy-uzun) m sy-böl-uzun;
+  değilse,
+    (x çöz) a dersek,
+    (y çöz) b dersek,
+    (a b mod) r dersek,
+    (((a b özel) 0 küçük) ((r 0 eşit) 1 özel) ve) d dersek,
+    m doğruysa, ((r (d b çarp) artı) küçük-sayı);
+    değilse, ((a b böl) d eksi) sy-kodla.
+
+(* Dizgeden tamsayı okuma; basamaklardan sonra altçizgi kabul edilir. *)
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (i tam-sayı) (sy-tara tam-sayısı),
+  (n 0 eşit) doğruysa, i;
+  değilse,
+    (n 1 eksi) k dersek,
+    ((p k artı) sekiz) a dersek,
+    (a 95 eşit) doğruysa, p k q i sy-tara;
+    değilse, ((a 48 küçük) (a 57 büyük) veya) doğruysa, -1;
+    değilse,
+      ((q i artı) (a 48 eksi) yaz) d dersek,
+      p k q (i 1 artı) sy-tara.
+
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (sy-oku tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse, ((p sekiz) 95 eşit) doğruysa, 0;
+  değilse,
+    (n ayır) q dersek,
+    (p n q 0 sy-tara) i dersek,
+    (i 0 büyük) doğruysa, q i s sy-paket; değilse, 0.
+
+(x tam-sayı) (tam-oku tam-sayısı),
+  ((x 8 artı) oku) n dersek,
+  ((x 24 artı) oku) p dersek,
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    ((p sekiz) 45 eşit) s dersek,
+    (s ((p sekiz) 43 eşit) veya) k dersek,
+    (p k artı) (n k eksi) s sy-oku.
+
+(p tam-sayı) (i tam-sayı) (x tam-sayı) (n tam-sayı) (sy-bas tam-sayısı),
+  (n 0 eşit) doğruysa, i;
+  değilse,
+    (n 1 eksi) j dersek,
+    ((p i artı) ((x j sy-rakam) 48 artı) yaz) d dersek,
+    p (i 1 artı) x j sy-bas.
+
+(x tam-sayı) (sy-tam-yazı tam-sayısı),
+  (x 1 eşit) doğruysa, "0";
+  değilse,
+    (x sy-uzun) a dersek,
+    (a sy-eksi) s dersek,
+    ((a sy-boy) 1 artı) k dersek,
+    (k ayır) p dersek,
+    (p 45 yaz) d dersek,
+    (p s a (a sy-boy) sy-bas) n dersek,
+    p n n metin-yap.
+
+(* Ondalık metinden IEEE 754 ikili64 gösterimine geçiş. Tam sayı oranını
+   53 anlamlı bite getirip kalanı göreli büyüklüğüne göre yuvarlarız.
+   İki sayıya eşit uzaklıkta, son biti çift olanı seçeriz. *)
+
+(a tam-sayı) (n tam-sayı) (sy-üs tam-sayısı),
+  (n 0 eşit) doğruysa, 3;
+  değilse, (n 1 eşit) doğruysa, a;
+  değilse,
+    (a (n 1 sağ) sy-üs) b dersek,
+    (b b sy-çarpım) c dersek,
+    (n 1 ve) doğruysa, c a sy-çarpım; değilse, c.
+
+(n tam-sayı) (sy-iki-üs tam-sayısı),
+  (n 62 küçük) doğruysa, (1 n sol) küçük-sayı;
+  değilse, 5 n sy-üs.
+
+(r tam-sayı) (s tam-sayı) (m tam-sayı) (sy-yuvarla tam-sayısı),
+  (r s 1 sy-bölüm) k dersek,
+  ((k k sy-artı) s sy-karşılaştır) c dersek,
+  m ((c 0 büyük) ((c 0 eşit) (m 1 ve) ve) veya) artı.
+
+(r tam-sayı) (s tam-sayı) (e tam-sayı) (sy-ayar tam-sayısı),
+  (e 1023 büyük) doğruysa, 9218868437227405312;
+  değilse,
+    ((r s 0 sy-bölüm) çöz) m dersek,
+    ((m 4503599627370496 küçük) (e -1022 büyük) ve) doğruysa,
+      (r r sy-artı) s (e 1 eksi) sy-ayar;
+    değilse, (m 9007199254740991 büyük) doğruysa,
+      r (s s sy-artı) (e 1 artı) sy-ayar;
+    değilse, ((e 1022 artı) 52 sol) (r s m sy-yuvarla) artı.
+
+(r tam-sayı) (s tam-sayı) (e tam-sayı) (sy-ölçek tam-sayısı),
+  (e -1022 küçük) doğruysa, r s -1022 sy-ölçek;
+  değilse, (e 52 küçük) doğruysa, (r ((52 e eksi) sy-iki-üs) sy-çarpım) s e sy-ayar;
+  değilse, r (s ((e 52 eksi) sy-iki-üs) sy-çarpım) e sy-ayar.
+
+(x tam-sayı) (n tam-sayı) (e tam-sayı) (sy-ikilik tam-sayısı),
+  ((n e artı) 1 eksi) k dersek,
+  ((x 1 eşit) (k -324 küçük) veya) doğruysa, 0;
+  değilse, (k 308 büyük) doğruysa, 9218868437227405312;
+  değilse, ((n 16 küçük) ((e sy-mutlak) 19 küçük) ve) doğruysa,
+    (((x çöz) kayana) a dersek,
+     (((21 (e sy-mutlak) sy-üs) çöz) kayana) b dersek,
+     (e 0 küçük) doğruysa, a b kayan-böl; değilse, a b kayan-çarp);
+  değilse,
+    ((k 3322 çarp) 1000 böl) g dersek,
+    (21 (e sy-mutlak) sy-üs) p dersek,
+    (e 0 küçük) doğruysa, x p g sy-ölçek;
+    değilse, (x p sy-çarpım) 3 g sy-ölçek.
+
+(x tam-sayı) (sy-kayana tam-sayısı),
+  (x 1 ve) doğruysa, ((x çöz) kayana) kesir;
+  değilse, ((((x sy-pozitif) (x sy-boy) 0 sy-ikilik) ((x sy-eksi) 63 sol) veya) kesir).
+
+(p tam-sayı) (n tam-sayı) (a tam-sayı) (sy-üs-tara tam-sayısı),
+  (n 0 eşit) doğruysa, a küçük-sayı;
+  değilse,
+    ((p sekiz) 48 eksi) d dersek,
+    ((d 0 küçük) (d 9 büyük) veya) doğruysa, 0;
+    değilse, (p 1 artı) (n 1 eksi) ((a 1000000000 büyük) doğruysa, a; değilse, (a 10 çarp) d artı) sy-üs-tara.
+
+(p tam-sayı) (n tam-sayı) (sy-üs-oku tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    ((p sekiz) 45 eşit) s dersek,
+    (s ((p sekiz) 43 eşit) veya) k dersek,
+    (n k eşit) doğruysa, 0;
+    değilse,
+      ((p k artı) (n k eksi) 0 sy-üs-tara) a dersek,
+      a doğruysa, (s doğruysa, a sy-negatif; değilse, a); değilse, 0.
+
+(q tam-sayı) (j tam-sayı) (b tam-sayı) (e tam-sayı) (s tam-sayı) (sy-ondalık tam-sayısı),
+  ((j 0 eşit) (e 0 eşit) veya) doğruysa, 0;
+  değilse,
+    (q j sy-kırp) n dersek,
+    ((e çöz) ((b -1 eşit) doğruysa, 0; değilse, j b eksi) eksi) k dersek,
+    ((q n 0 sy-paket) n k sy-ikilik) u dersek,
+    (u (s 63 sol) veya) kesir.
+
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (j tam-sayı) (b tam-sayı) (s tam-sayı) (sy-kesir-tara tam-sayısı),
+  (n 0 eşit) doğruysa, q j b 1 s sy-ondalık;
+  değilse,
+    (p sekiz) d dersek,
+    (p 1 artı) a dersek,
+    (n 1 eksi) m dersek,
+    ((d 32 veya) 101 eşit) doğruysa, q j b (a m sy-üs-oku) s sy-ondalık;
+    değilse, ((d 46 eşit) (b -1 eşit) ve) doğruysa, a m q j j s sy-kesir-tara;
+    değilse, ((d 48 küçük) (d 57 büyük) veya) doğruysa, 0;
+    değilse,
+      (q 1 eksi) z dersek,
+      (z (d 48 eksi) yaz) u dersek,
+      a m z (j 1 artı) b s sy-kesir-tara.
+
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (sy-ad-eşit tam-sayısı),
+  (n 0 eşit) doğruysa, 1;
+  değilse, (((p sekiz) 32 veya) (q sekiz) eşit) doğruysa, (p 1 artı) (n 1 eksi) (q 1 artı) sy-ad-eşit;
+  değilse, 0.
+
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (sy-özel-ad tam-sayısı),
+  (n ((s 8 artı) oku) eşit) doğruysa, p n ((s 24 artı) oku) sy-ad-eşit;
+  değilse, 0.
+
+(p tam-sayı) (n tam-sayı) (s tam-sayı) (sy-kesir-oku tam-sayısı),
+  (p n "nan" sy-özel-ad) doğruysa, (9221120237041090560 (s 63 sol) veya) kesir;
+  değilse, ((p n "inf" sy-özel-ad) (p n "infinity" sy-özel-ad) veya) doğruysa,
+    (9218868437227405312 (s 63 sol) veya) kesir;
+  değilse, p n ((n ayır) n artı) 0 -1 s sy-kesir-tara.
+
+(x tam-sayı) (kesir-oku tam-sayısı),
+  ((x 8 artı) oku) n dersek,
+  ((x 24 artı) oku) p dersek,
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    ((p sekiz) 45 eşit) s dersek,
+    (s ((p sekiz) 43 eşit) veya) k dersek,
+    (p k artı) (n k eksi) s sy-kesir-oku.
+
+(* İkili64'ü yazarken sayı ile iki komşusunun orta noktalarını tam
+   olarak onluk tabana taşırız. Önek, bu aralıkta kalan ilk kısa
+   gösterimde durur. Üssün değiştiği yerde alt aralık yarı geniştir. *)
+
+(x tam-sayı) (k tam-sayı) (sy-baş tam-sayısı),
+  ((x sy-boy) k büyük) doğruysa, ((x sy-veri) k artı) ((x sy-boy) k eksi) 0 sy-daralt;
+  değilse, 0.
+
+(x tam-sayı) (k tam-sayı) (sy-kuyruk tam-sayısı),
+  ((x sy-boy) k küçük) doğruysa, x sy-boy;
+  değilse, (x sy-veri) k sy-kırp.
+
+(y tam-sayı) (sy-sade tam-sayısı),
+  ((y 10 mod) 0 eşit) doğruysa, (y 10 böl) sy-sade; değilse, y.
+
+(p tam-sayı) (i tam-sayı) (x tam-sayı) (j tam-sayı) (n tam-sayı) (sy-mantıs tam-sayısı),
+  (n 0 eşit) doğruysa, i;
+  değilse,
+    ((j 0 küçük) doğruysa, 0; değilse, x j sy-rakam) r dersek,
+    ((p i artı) (r 48 artı) yaz) d dersek,
+    p (i 1 artı) x (j 1 eksi) (n 1 eksi) sy-mantıs.
+
+(p tam-sayı) (i tam-sayı) (e tam-sayı) (sy-üs-bas tam-sayısı),
+  ((p i artı) 101 yaz) d dersek,
+  ((p (i 1 artı) artı) 45 yaz) u dersek,
+  (e sy-uzat) x dersek,
+  p ((i 1 artı) (e 0 küçük) artı) x (x sy-boy) sy-bas.
+
+(y tam-sayı) (e tam-sayı) (s tam-sayı) (sy-diz tam-sayısı),
+  ((y sy-sade) sy-uzat) x dersek,
+  (x sy-boy) n dersek,
+  ((e -1 küçük) ((e 7 küçük) 1 özel) veya) bilim dersek,
+  (bilim doğruysa, 1; değilse, e 1 artı) w dersek,
+  (40 ayır) p dersek,
+  (p 45 yaz) d dersek,
+  ((p s artı) 48 yaz) f dersek,
+  ((w 0 eşit) doğruysa, s 1 artı; değilse, p s x (n 1 eksi) w sy-mantıs) i dersek,
+  ((p i artı) 46 yaz) g dersek,
+  (n w eksi) r dersek,
+  (p (i 1 artı) x (r 1 eksi) ((r 0 büyük) doğruysa, r; değilse, 1) sy-mantıs) j dersek,
+  (bilim doğruysa, p j e sy-üs-bas; değilse, j) t dersek,
+  p t t metin-yap.
+
+(x tam-sayı) (a tam-sayı) (b tam-sayı) (k tam-sayı) (e tam-sayı) (s tam-sayı) (çift tam-sayı) (sy-kısa tam-sayısı),
+  (x k sy-baş) y dersek,
+  (a k sy-baş) u dersek,
+  (b k sy-baş) v dersek,
+  ((y u büyük) (((y u eşit) çift ve) ((a k sy-kuyruk) 0 eşit) ve) veya) alt dersek,
+  (y 1 artı) z dersek,
+  ((z v küçük) ((z v eşit) (çift ((b k sy-kuyruk) 0 büyük) veya) ve) veya) üst dersek,
+  (alt üst veya) doğruysa,
+    (((k 0 eşit) doğruysa, 0; değilse, (x (k 1 eksi) sy-rakam) 4 büyük) d dersek,
+     (y (üst ((alt 1 özel) d veya) ve) artı) t dersek,
+     t (e (((t sy-uzat) sy-boy) ((y sy-uzat) sy-boy) büyük) artı) s sy-diz);
+  değilse, x a b (k 1 eksi) e s çift sy-kısa.
+
+(m tam-sayı) (e tam-sayı) (s tam-sayı) (dar tam-sayı) (sy-açılım tam-sayısı),
+  ((e 0 küçük) doğruysa, 11 (e sy-ters) sy-üs; değilse, e sy-iki-üs) r dersek,
+  (r 51 sy-çarpım) f dersek,
+  (((m 2 sol) küçük-sayı) f sy-çarpım) q dersek,
+  (q sy-uzun) x dersek,
+  (f f sy-artı) h dersek,
+  ((q (dar doğruysa, f; değilse, h) sy-fark) sy-uzun) a dersek,
+  ((q h sy-artı) sy-uzun) b dersek,
+  ((x sy-boy) 1 eksi) k dersek,
+  ((k 2 eksi) ((e 0 küçük) doğruysa, e; değilse, 0) artı) u dersek,
+  x a b k u s ((m 1 ve) 0 eşit) sy-kısa.
+
+(z tam-sayı) (sy-kesir-yazı tam-sayısı),
+  (z 0 küçük) s dersek,
+  ((z 52 sağ) 2047 ve) e dersek,
+  (z 4503599627370495 ve) m dersek,
+  (e 2047 eşit) doğruysa,
+    (m doğruysa, "NaN"; değilse, s doğruysa, "-Infinity"; değilse, "Infinity");
+  değilse, (e 0 eşit) doğruysa,
+    (m doğruysa, m -1074 s 0 sy-açılım; değilse, s doğruysa, "-0.0"; değilse, "0.0");
+  değilse, (m 4503599627370496 artı) (e 1075 eksi) s ((m 0 eşit) (e 1 büyük) ve) sy-açılım.
+
+(x tam-sayı) (sayı-yazı tam-sayısı),
+  ((x tür) 3 eşit) doğruysa, ((x 8 artı) oku) sy-kesir-yazı;
+  değilse, x sy-tam-yazı.
+
+(* İşlem numaraları 1..5 aritmetik, 6..10 karşılaştırma,
+   11 taban, 12 tavan, 13 karekök ve 14 tam sayıdan ondalığa dönüşüm. *)
+(a tam-sayı) (sy-taban tam-sayısı),
+  ((a 52 sağ) 2047 ve) e dersek,
+  (e 2047 eşit) doğruysa, 1;
+  değilse, (e 1075 küçük) doğruysa,
+    ((a bütüne) x dersek,
+     (x (a (x kayana) kayan-küçük) eksi) küçük-sayı);
+  değilse,
+    (((a 4503599627370495 ve) 4503599627370496 artı) küçük-sayı) m dersek,
+    (m ((e 1075 eksi) sy-iki-üs) sy-çarpım) k dersek,
+    (a 0 küçük) doğruysa, k sy-negatif; değilse, k.
+
+(a tam-sayı) (b tam-sayı) (sy-ondalık-kalan tam-sayısı),
+  (b 0 kayan-eşit) doğruysa, 0;
+  değilse,
+    (a b kayan-böl) q dersek,
+    ((((q 52 sağ) 2047 ve) 1074 büyük) doğruysa, q; değilse, ((q sy-taban) çöz) kayana) t dersek,
+    a (t b kayan-çarp) kayan-eksi.
+
+(i tam-sayı) (a tam-sayı) (b tam-sayı) (sy-kesir-iş tam-sayısı),
+  (i 1 eşit) doğruysa, (a b kayan-artı) kesir;
+  değilse, (i 2 eşit) doğruysa, (a b kayan-eksi) kesir;
+  değilse, (i 3 eşit) doğruysa, (a b kayan-çarp) kesir;
+  değilse, (i 4 eşit) doğruysa, ((b 0 kayan-eşit) doğruysa, 0; değilse, a b kayan-böl) kesir;
+  değilse, (i 5 eşit) doğruysa, (a b sy-ondalık-kalan) kesir;
+  değilse, (i 6 eşit) doğruysa, a b kayan-küçük;
+  değilse, (i 7 eşit) doğruysa, (a b kayan-küçük) (a b kayan-eşit) veya;
+  değilse, (i 8 eşit) doğruysa, b a kayan-küçük;
+  değilse, (i 9 eşit) doğruysa, (b a kayan-küçük) (a b kayan-eşit) veya;
+  değilse, a b kayan-eşit.
+
+(i tam-sayı) (x tam-sayı) (y tam-sayı) (sy-tam-iş tam-sayısı),
+  (i 1 eşit) doğruysa, x y sy-artı;
+  değilse, (i 2 eşit) doğruysa, x y sy-fark;
+  değilse, (i 3 eşit) doğruysa, x y sy-çarpım;
+  değilse, (i 4 eşit) doğruysa, x y 0 sy-bölüm;
+  değilse, (i 5 eşit) doğruysa, x y 1 sy-bölüm;
+  değilse,
+    (x y sy-karşılaştır) d dersek,
+    (i 6 eşit) doğruysa, d 0 küçük;
+    değilse, (i 7 eşit) doğruysa, d 1 küçük;
+    değilse, (i 8 eşit) doğruysa, d 0 büyük;
+    değilse, (i 9 eşit) doğruysa, d -1 büyük;
+    değilse, d 0 eşit.
+
+(i tam-sayı) (x tam-sayı) (y tam-sayı) (hesap tam-sayısı),
+  (i 14 eşit) doğruysa, x sy-kayana;
+  değilse, ((x tür) 1 eşit) doğruysa, i x y sy-tam-iş;
+  değilse,
+    ((x 8 artı) oku) a dersek,
+    (i 11 eşit) doğruysa, a sy-taban;
+    değilse, (i 12 eşit) doğruysa, ((a (1 63 sol) özel) sy-taban) sy-negatif;
+    değilse, (i 13 eşit) doğruysa, (a kök) kesir;
+    değilse, i a ((y 8 artı) oku) sy-kesir-iş.
+
+(* KIP_RANDOM_SEED verildiğinde yorumlayıcının 32 bitlik dizisi.
+   Öbür durumda Linux'tan eş olasılıklı basamaklar al ve aralığın
+   dışında kalanları yeniden çek. *)
+(p tam-sayı) (n tam-sayı) (sy-çek tam-sayısı),
+  (n 0 eşit) doğruysa, p;
+  değilse,
+    (318 p n 0 0 0 0 sistem) m dersek,
+    (m -4 eşit) doğruysa, p n sy-çek;
+    değilse, (m 1 küçük) doğruysa, 60 1 0 0 0 0 0 sistem;
+    değilse, (p m artı) (n m eksi) sy-çek.
+
+(p tam-sayı) (n tam-sayı) (sy-çek-basamak tam-sayısı),
+  (n 0 eşit) doğruysa, 0;
+  değilse,
+    (p sekiz) d dersek,
+    (d 249 büyük) doğruysa, ((p 1 sy-çek) u dersek, p n sy-çek-basamak);
+    değilse,
+      (p (d 10 mod) yaz) u dersek,
+      (p 1 artı) (n 1 eksi) sy-çek-basamak.
+
+(p tam-sayı) (n tam-sayı) (w tam-sayı) (sy-yenile tam-sayısı),
+  (p n sy-çek) a dersek,
+  (p n sy-çek-basamak) d dersek,
+  (p n 0 sy-paket) x dersek,
+  ((x w sy-karşılaştır) 0 küçük) doğruysa, x;
+  değilse, p n w sy-yenile.
+
+(s tam-sayı) (sy-tohum tam-sayısı),
+  s doğruysa,
+    ((s tam-oku) x dersek,
+     x doğruysa, ((x (4294967296 küçük-sayı) 1 sy-bölüm) çöz) 1 artı;
+     değilse, -1);
+  değilse, -1.
+
+(w tam-sayı) (sy-rastgele tam-sayısı),
+  (alan 24 artı) p dersek,
+  (p oku) eski dersek,
+  (eski doğruysa, eski; değilse, p (("KIP_RANDOM_SEED" çevre) sy-tohum) koy) k dersek,
+  (k -1 eşit) doğruysa,
+    ((w 3 eşit) doğruysa, 1;
+     değilse, ((w sy-uzun) sy-boy) n dersek,
+     (n ayır) n w sy-yenile);
+  değilse,
+    ((((k 1 eksi) 1664525 çarp) 1013904223 artı) 4294967295 ve) yeni dersek,
+    (p (yeni 1 artı) koy) d dersek,
+    (yeni küçük-sayı) w 1 sy-bölüm.
+
+(x tam-sayı) (y tam-sayı) (rastgele tam-sayısı),
+  ((x y sy-karşılaştır) 0 büyük) doğruysa, y x rastgele;
+  değilse, x (((y x sy-fark) 3 sy-artı) sy-rastgele) sy-artı.

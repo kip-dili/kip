@@ -1,0 +1,104 @@
+(* Ayraçların içini birer alt dala indir. Tarayıcı ters sırada döndürür. *)
+(x dizge) (y dizge) (çift-ayraç doğruluğu),
+  x "("sa, y ")" aynı;
+  değilse, y "]" aynı.
+
+(x dal listesi) (y dal listesi) (z dal listesi) (öbekleme dal listesi),
+  x boşsa,
+    z boşsa, y;
+    değilse, [("hata" "Fazladan kapatma ayracı." yaprak)];
+  a'nın b'ye ekiyse,
+    ((a etiket) [")", "]"]'nin üyelik-denetimi) doğruysa,
+      (((a etiket) ")"sa, ""; değilse, (a dallar) baş-veri) "" bağa) biçim dersek,
+      ((a etiket) biçim (a girinti) y ağacına) çerçeve dersek,
+      boşa yeni dersek,
+      b yeni (çerçevenin z'ye eki) öbekleme;
+    değilse,
+      ((a etiket) ["(", "["]'nin üyelik-denetimi) doğruysa,
+        (z önüne) üst dersek,
+        ((a etiket) (üst veri) (a girinti) y ağacına) parça dersek,
+        (parçanın (üst dallarına) ekine) yeni dersek,
+        (z kuyruğuna) kalan dersek,
+        ((a etiket) (üst etiket) çift-ayraç) doğruysa, b yeni kalan öbekleme;
+        değilse, [("hata" "Ayraçlar eşleşmiyor." yaprak)];
+      değilse,
+        (a'nın y'ye ekine) yeni dersek, b yeni z öbekleme.
+
+(x dizge) (öbekler dal listesi),
+  boşa y dersek,
+  (x sözcüklere) z dersek,
+  z y y öbekleme.
+
+(x dal listesi) (s dizge) (önce dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a veri) s aynı) doğruysa, boş;
+    değilse, a'nın (b s önceye) eki.
+
+(x dal listesi) (s dizge) (sonra dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a veri) s aynı) doğruysa, b;
+    değilse, b s sonra.
+
+(x dal listesi) (s dizge) (ayırım dal listesi),
+  x boşsa, boş;
+  değilse,
+    ("" "" (x s önce) düğümüne) yeni dersek,
+    yeninin ((x s sonra) s ayırımına) eki.
+
+(x dal listesi) (adet tam-sayısı),
+  x boşsa, 0;
+  a'nın b'ye ekiyse, (b adet) 1 ek-toplam.
+
+(x dal) (açılım dal listesi),
+  (x etiket) "("sa, x dallar;
+  değilse, [x].
+
+(x dal) (son-takım dizgesi),
+  (x etiket) "("sa, ((x dallar) son-dal) son-takım;
+  "["se, x veri;
+  "ad"sa, x veri;
+  değilse, (x dallar) baş-veri.
+
+(x dizge) (koşul doğruluğu),
+  (x 2 son-harf) "sa"ysa, doğru;
+  "se"yse, doğru;
+  değilse, yanlış.
+
+(x dizge) (koşul-kök dizgesi),
+  (x koşul) doğruysa,
+    (x 3 son-harf) "ysa"ysa, x 3 gövde;
+    "yse"yse, x 3 gövde;
+    değilse, x 2 gövde;
+  değilse, x.
+
+(x dizge) (eylem doğruluğu),
+  (x 3 son-harf) "mak"sa, doğru;
+  "mek"se, doğru;
+  değilse, yanlış.
+
+(x dizge) (bağ-eylem doğruluğu),
+  (x 2 son-harf) ["ip", "ıp", "up", "üp"]'nin üyelik-denetimi.
+
+(x dizge) (eylem-adı dizgesi),
+  (x eylem) doğruysa, x 3 gövde;
+  değilse, x.
+
+(x dal listesi) (ayraç tam-sayı) (kol-son dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a veri) ";"se,
+      (((b ön) girintisinin) (ayraç 1 ek-toplamından) büyüklüğü) doğruysa, a'nın (b ayraç kol-sonuna) eki;
+      değilse, boş;
+    değilse,
+      (a veri) ","sa,
+        (b baş-veri) "değilse"yse,
+          (((b ön) girintisinin) ayraçtan büyüklüğü) doğruysa, a'nın (b ayraç kol-sonuna) eki;
+          değilse, boş;
+        değilse, a'nın (b ayraç kol-sonuna) eki;
+      değilse, a'nın (b ayraç kol-sonuna) eki.
+
+(x dal listesi) (n tam-sayı) (atlama dal listesi),
+  n 0'ysa, x;
+  değilse, (x kuyruk) (n -1 ek-toplam) atlama.

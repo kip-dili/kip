@@ -432,7 +432,7 @@ def check(case, args, scratch, environment):
         file_effects(interpreted, before),
         bool(expected.returncode) and passes_build(args, work, case.entry, environment, flags),
     )
-    result = verify_native("rust", compiler_args, work, case.entry, environment, b"", case.argv, reference)
+    result = verify_native(args.mode, compiler_args, work, case.entry, environment, b"", case.argv, reference)
     if result["status"] == "failed":
         raise RuntimeError(f"{result['phase']}: {result['message']}")
 
@@ -445,6 +445,10 @@ def main():
         help="compiler command prefix, such as target/release/kip compile; omit for interpreter-only checks",
     )
     parser.add_argument("--rustc", default=os.environ.get("KIPC_RUSTC", "rustc"))
+    parser.add_argument(
+        "--mode", choices=("rust", "executable"), default="rust",
+        help="verify standalone Rust output or a compiler-built ELF",
+    )
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     if args.jobs < 1:
@@ -452,6 +456,7 @@ def main():
     args.interpreter = args.interpreter.resolve()
     if args.compiler:
         args.compiler = compiler_command(args.compiler)
+    if args.compiler and args.mode == "rust":
         rustc = shutil.which(args.rustc)
         if rustc is None:
             parser.error(f"cannot run rustc: {args.rustc}")

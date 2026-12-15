@@ -1,0 +1,110 @@
+(* Sayıların küçük biçiminde en düşük bit birdir. Diğer değerler
+   sekizli hizalıdır. İlk sözcük tür numarasıdır. *)
+(x tam-sayı) (tür tam-sayısı),
+  (x 1 ve) doğruysa, 1; değilse, x oku.
+
+(x tam-sayı) (y tam-sayı) (aynı-ad tam-sayısı),
+  (x y eşit) doğruysa, 1; değilse, (x y metin-kıyas) 0 eşit.
+
+(s tam-sayı) (hata-ver tam-sayısı),
+  (2 s satır-yaz) sonuç dersek, 60 1 0 0 0 0 0 sistem.
+
+(t tam-sayı) (ad tam-sayı) (n tam-sayı) (yapı tam-sayısı),
+  ((32 (n 8 çarp) artı) ayır) a dersek,
+  (a 5 koy) d dersek,
+  ((a 8 artı) t koy) d dersek,
+  ((a 16 artı) ad koy) d dersek,
+  ((a 24 artı) n koy) d dersek, a.
+
+(t tam-sayı) (ad tam-sayı) (n tam-sayı) (p tam-sayı) (kur tam-sayısı),
+  (t ad n yapı) a dersek,
+  ((a 32 artı) p (n 8 çarp) kopya) d dersek, a.
+
+(t tam-sayı) (ad tam-sayı) (x tam-sayı) (y tam-sayı) (çift-yap tam-sayısı),
+  (t ad 2 yapı) a dersek,
+  ((a 32 artı) x koy) d dersek,
+  ((a 40 artı) y koy) d dersek, a.
+
+(x tam-sayı) (y tam-sayı) (ekle tam-sayısı),
+  "liste" "ek" x y çift-yap.
+
+(x tam-sayı) (y tam-sayı) (ikili-yap tam-sayısı),
+  "çift" "ikilisi" x y çift-yap.
+
+(* Sabit yapkılar, ilk kullanımdan başlayarak paylaşılır. *)
+(i tam-sayı) (t tam-sayı) (ad tam-sayı) (tekil-yap tam-sayısı),
+  (alan i artı) p dersek,
+  (p oku) doğruysa, p oku; değilse, p (t ad 0 yapı) koy.
+
+(boş-liste tam-sayısı), 64 "liste" "boş" tekil-yap.
+(bitim-değeri tam-sayısı), 72 "bitim" "bitimlik" tekil-yap.
+(x tam-sayı) (doğruluk tam-sayısı),
+  x doğruysa, 80 "doğruluk" "doğru" tekil-yap;
+  değilse, 88 "doğruluk" "yanlış" tekil-yap.
+
+(x tam-sayı) (olasılık tam-sayısı),
+  x doğruysa, (("olasılık" "varlığı" 1 yapı) a dersek,
+                ((a 32 artı) x koy) d dersek, a);
+  değilse, 96 "olasılık" "yokluk" tekil-yap.
+
+(x tam-sayı) (ad tam-sayı) (yapkı-mı tam-sayısı),
+  ((x tür) 5 eşit) doğruysa, ((x 16 artı) oku) ad aynı-ad;
+  değilse, 0.
+
+(x tam-sayı) (i tam-sayı) (öge-al tam-sayısı),
+  ((x 32 artı) (i 8 çarp) artı) oku.
+
+(x tam-sayı) (y tam-sayı) (i tam-sayı) (ögeler-denk tam-sayısı),
+  (i 0 eşit) doğruysa, 1;
+  değilse,
+    (i 1 eksi) j dersek,
+    ((x j öge-al) (y j öge-al) denk) doğruysa, x y j ögeler-denk;
+    değilse, 0.
+
+(x tam-sayı) (y tam-sayı) (denk tam-sayısı),
+  (x y eşit) doğruysa, 1;
+  değilse, (x tür) t dersek,
+  ((y tür) t eşit) doğruysa,
+    ((t 1 eşit) doğruysa, 10 x y hesap;
+     değilse, (t 2 eşit) doğruysa, x y aynı-ad;
+     değilse, (t 3 eşit) doğruysa, 10 x y hesap;
+     değilse, (t 4 eşit) doğruysa, ((x 8 artı) oku) ((y 8 artı) oku) eşit;
+     değilse, (t 5 eşit) doğruysa,
+       ((y ((x 16 artı) oku) yapkı-mı) doğruysa, x y ((x 24 artı) oku) ögeler-denk; değilse, 0);
+     değilse, (t 6 eşit) doğruysa, ((x 8 artı) oku) ((y 8 artı) oku) aynı-ad;
+     değilse, x y tablo-eşit);
+  değilse, 0.
+
+(x tam-sayı) (tür-ad tam-sayısı),
+  (x tür) t dersek,
+  (t 1 eşit) doğruysa, "tam-sayı";
+  değilse, (t 2 eşit) doğruysa, "dizge";
+  değilse, (t 3 eşit) doğruysa, "ondalık-sayı";
+  değilse, (t 4 eşit) doğruysa, "karakter";
+  değilse, (t 5 eşit) doğruysa, (x 8 artı) oku;
+  değilse, (t 6 eşit) doğruysa, "iş";
+  değilse, (t 7 eşit) doğruysa, "küme"; değilse, "sözlük".
+
+(t tam-sayı) (temel-mi tam-sayısı),
+  (t "tam-sayı" aynı-ad) doğruysa, 1;
+  değilse, (t "dizge" aynı-ad) doğruysa, 1;
+  değilse, (t "ondalık-sayı" aynı-ad) doğruysa, 1;
+  değilse, (t "karakter" aynı-ad) doğruysa, 1;
+  değilse, t "doğruluk" aynı-ad.
+
+(t tam-sayı) (x tam-sayı) (ağırlık tam-sayısı),
+  (x tür-ad) ad dersek,
+  (t ad aynı-ad) doğruysa, 8;
+  değilse, (((t dizge-boy) 5 büyük) doğruysa, ((t dizge-veri) ("liste:" dizge-veri) 6 karşılaştır) 0 eşit; değilse, 0) doğruysa,
+    ((ad "liste" aynı-ad) doğruysa,
+       ((x "boş" yapkı-mı) doğruysa, 2;
+        değilse, (t 6 metin-at) öge dersek,
+        (öge ((x 0 öge-al) tür-ad) aynı-ad) doğruysa, 9;
+        değilse, (öge temel-mi) doğruysa, -12; değilse, 4);
+     değilse, -16);
+  değilse, (t temel-mi) doğruysa, -16;
+  değilse, (t "iş" aynı-ad) doğruysa, -16;
+  değilse, (t "küme" aynı-ad) doğruysa, -16;
+  değilse, (t "sözlük" aynı-ad) doğruysa, -16;
+  değilse, (t "çift" aynı-ad) doğruysa, -16;
+  değilse, (t "olasılık" aynı-ad) doğruysa, -16; değilse, 0.

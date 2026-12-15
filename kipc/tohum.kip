@@ -1,0 +1,23 @@
+(* İlk derleyicinin metin çıkışıyla aktarılabilen onaltılık kesitler. *)
+(x dizge listesi) kesit-yazmak,
+  x boşsa, dur;
+  a'nın b'ye ekiyse, a'yı yazıp, b kesit-yaz.
+
+tohum-çalıştırmak,
+  kitap için okuyup,
+  yol için okuyup,
+  yerel-yol için okuyup,
+  kip için okuyup,
+  bir için kitaptan okuyup,
+  iki için yoldan okuyup,
+  üç için yerel-yoldan okuyup,
+  bir yokluksa, "!kitap"ı yaz;
+  a'nın varlığıysa,
+    iki yokluksa, "!kaynak"ı yaz;
+    b'nin varlığıysa,
+      üç yokluksa, "!çalışma zamanı"nı yaz;
+      c'nin varlığıysa,
+        çıkış için a b yol kip yol (kitap dizin) c derleyip,
+        çıkış kesit-yaz.
+
+tohum-çalıştır.

@@ -1,0 +1,200 @@
+(* Küme ve sözlük kalıcıdır. Başlıktaki tür, boyut ve en yeni
+   girdinin arkasında altmış dört kovanın başı yer alır.
+   Bir girdi [anahtar, değer, önceki, kovadaki önceki, kova] taşır.
+   Dizge anahtarlarını özetlemek derleyicinin ad aramalarını hızlandırır. *)
+(t tam-sayı) (tablo-boy tam-sayısı), (t 8 artı) oku.
+(t tam-sayı) (tablo-baş tam-sayısı), (t 16 artı) oku.
+(p tam-sayı) (girdi-değer tam-sayısı), (p 8 artı) oku.
+(p tam-sayı) (girdi-önce tam-sayısı), (p 16 artı) oku.
+(p tam-sayı) (girdi-kova tam-sayısı), (p 24 artı) oku.
+(p tam-sayı) (girdi-indis tam-sayısı), (p 32 artı) oku.
+
+(tip tam-sayı) (boş-tablo tam-sayısı),
+  (536 ayır) t dersek, (t tip koy) d dersek, t.
+
+(p tam-sayı) (n tam-sayı) (h tam-sayı) (tablo-özet tam-sayısı),
+  (n 0 eşit) doğruysa, (h 63 ve);
+  değilse, (p 1 artı) (n 1 eksi) ((h 33 çarp) (p sekiz) özel) tablo-özet.
+
+(x tam-sayı) (tablo-indis tam-sayısı),
+  (x tür) tip dersek,
+  ((tip 2 eşit) doğruysa, ((x dizge-veri) (x dizge-boy) 1 tablo-özet);
+   değilse, (tip 4 eşit) doğruysa, (((x 8 artı) oku) 63 ve);
+   değilse, (tip 1 eşit) doğruysa, ((x çöz) 63 ve);
+   değilse, tip) h dersek,
+  24 (h 8 çarp) artı.
+
+(p tam-sayı) (x tam-sayı) (tablo-ara tam-sayısı),
+  (p 0 eşit) doğruysa, 0;
+  değilse, ((p oku) x denk) doğruysa, p;
+  değilse, (p girdi-kova) x tablo-ara.
+
+(t tam-sayı) (x tam-sayı) (tablo-bul tam-sayısı),
+  (((t (x tablo-indis) artı) oku) x tablo-ara) p dersek,
+  (p 0 eşit) doğruysa, 0; değilse, p girdi-değer.
+
+(t tam-sayı) (i tam-sayı) (x tam-sayı) (y tam-sayı) (q tam-sayı) (girdi-kur tam-sayısı),
+  (40 ayır) p dersek,
+  (p x koy) d dersek,
+  ((p 8 artı) y koy) d dersek,
+  ((p 16 artı) q koy) d dersek,
+  ((p 24 artı) ((t i artı) oku) koy) d dersek,
+  ((p 32 artı) i koy) d dersek,
+  ((t i artı) p koy) d dersek, p.
+
+(* Dizindeki başları geri alıp değiştirilen girdiye kadar olan
+   zinciri yeniden kur. Daha eski girdileri iki tablo paylaşır. *)
+(t tam-sayı) (p tam-sayı) (hedef tam-sayı) (y tam-sayı) (girdi-değiştir tam-sayısı),
+  (p girdi-indis) i dersek,
+  ((t i artı) (p girdi-kova) koy) d dersek,
+  (p hedef eşit) doğruysa,
+    ((y 0 eşit) doğruysa, (p girdi-önce);
+     değilse, t i (p oku) y (p girdi-önce) girdi-kur);
+  değilse,
+    (t (p girdi-önce) hedef y girdi-değiştir) q dersek,
+    t i (p oku) (p girdi-değer) q girdi-kur.
+
+(t tam-sayı) (x tam-sayı) (y tam-sayı) (tablo-değiştir tam-sayısı),
+  (x tablo-indis) i dersek,
+  (((t i artı) oku) x tablo-ara) hedef dersek,
+  ((hedef 0 eşit) (y 0 eşit) ve) doğruysa, t;
+  değilse,
+    (536 ayır) u dersek,
+    (u t 536 kopya) d dersek,
+    ((hedef 0 eşit) (y 0 eşit) eksi) fark dersek,
+    ((u 8 artı) ((t tablo-boy) fark artı) koy) d dersek,
+    ((hedef 0 eşit) doğruysa, (u i x y (t tablo-baş) girdi-kur);
+     değilse, u (t tablo-baş) hedef y girdi-değiştir) baş dersek,
+    ((u 16 artı) baş koy) d dersek, u.
+
+(t tam-sayı) (x tam-sayı) (y tam-sayı) (tablo-ek tam-sayısı), t x y tablo-değiştir.
+(t tam-sayı) (x tam-sayı) (tablo-sil tam-sayısı), t x 0 tablo-değiştir.
+
+(* Sağdaki girdiler soldakilerin ardına sıralanır. Ortak anahtar
+   için sağdaki değer ve sağdaki sıra korunur. *)
+(t tam-sayı) (p tam-sayı) (girdi-birleştir tam-sayısı),
+  (p 0 eşit) doğruysa, t;
+  değilse,
+    (t (p girdi-önce) girdi-birleştir) u dersek,
+    (u (p oku) tablo-sil) (p oku) (p girdi-değer) tablo-ek.
+
+(t tam-sayı) (u tam-sayı) (tablo-bağ tam-sayısı),
+  ((t tablo-boy) 0 eşit) doğruysa, u;
+  değilse, t (u tablo-baş) girdi-birleştir.
+
+(p tam-sayı) (u tam-sayı) (küme-içerir tam-sayısı),
+  (p 0 eşit) doğruysa, 1;
+  değilse, ((u (p oku) tablo-bul) 0 eşit) doğruysa, 0;
+  değilse, (p girdi-önce) u küme-içerir.
+
+(p tam-sayı) (q tam-sayı) (girdi-eşit tam-sayısı),
+  (p q eşit) doğruysa, 1;
+  değilse, ((p oku) (q oku) denk) doğruysa,
+    (((p girdi-değer) (q girdi-değer) denk) doğruysa,
+       ((p girdi-önce) (q girdi-önce) girdi-eşit);
+     değilse, 0);
+  değilse, 0.
+
+(t tam-sayı) (u tam-sayı) (tablo-eşit tam-sayısı),
+  ((t oku) (u oku) eşit) doğruysa,
+    (((t tablo-boy) (u tablo-boy) eşit) doğruysa,
+       (((t oku) 7 eşit) doğruysa, ((t tablo-baş) u küme-içerir);
+        değilse, (t tablo-baş) (u tablo-baş) girdi-eşit);
+     değilse, 0);
+  değilse, 0.
+
+(p tam-sayı) (l tam-sayı) (sözlüğü-listele tam-sayısı),
+  (p 0 eşit) doğruysa, l;
+  değilse,
+    ((p oku) (p girdi-değer) ikili-yap) çift dersek,
+    (p girdi-önce) (çift l ekle) sözlüğü-listele.
+
+(* Kümelerin liste sırası öğe türü ve anahtarın yazımına bağlıdır.
+   Örneğin 11'in yazımı 2'nin yazımından önce gelir. Sıralama
+   bağlantıları yalnızca bu dönüşüm içinde değiştirilebilir. *)
+(p tam-sayı) (n tam-sayı) (q tam-sayı) (i tam-sayı) (tırnak tam-sayı) (anahtar-kaçış tam-sayısı),
+  (n 0 eşit) doğruysa, (q i metin-ölç);
+  değilse,
+    (p sekiz) c dersek,
+    ((c 10 eşit) doğruysa, 110;
+     değilse, (c 13 eşit) doğruysa, 114;
+     değilse, (c 9 eşit) doğruysa, 116;
+     değilse, (c 0 eşit) doğruysa, 48;
+     değilse, ((c tırnak eşit) (c 92 eşit) veya) doğruysa, c;
+     değilse, 0) özel-harf dersek,
+    (özel-harf 0 eşit) doğruysa,
+      (((q i artı) c yaz) d dersek,
+       (p 1 artı) (n 1 eksi) q (i 1 artı) tırnak anahtar-kaçış);
+    değilse,
+      ((q i artı) 92 yaz) d dersek,
+      (((q i artı) 1 artı) özel-harf yaz) d dersek,
+      (p 1 artı) (n 1 eksi) q (i 2 artı) tırnak anahtar-kaçış.
+
+(s tam-sayı) (c tam-sayı) (anahtar-alıntı tam-sayısı),
+  (s dizge-boy) n dersek,
+  ((s dizge-veri) n ((n 2 çarp) ayır) 0 c anahtar-kaçış) iç dersek,
+  (c harf-yazı) t dersek,
+  t (iç t metin-bağ) metin-bağ.
+
+(p tam-sayı) (n tam-sayı) (anahtar-alan tam-sayısı),
+  (n 0 eşit) doğruysa, "";
+  değilse,
+    ((p oku) anahtar-metni) ad dersek,
+    (n 1 eşit) doğruysa, ad;
+    değilse, ad ("," ((p 8 artı) (n 1 eksi) anahtar-alan) metin-bağ) metin-bağ.
+
+(x tam-sayı) (anahtar-metni tam-sayısı),
+  (x tür) tip dersek,
+  (tip 1 eşit) doğruysa, ("IntLit " (x sayı-yazı) metin-bağ);
+  değilse, (tip 2 eşit) doğruysa, ("StrLit " (x 34 anahtar-alıntı) metin-bağ);
+  değilse, (tip 3 eşit) doğruysa, ("FloatLit " (x sayı-yazı) metin-bağ);
+  değilse, (tip 4 eşit) doğruysa, ("CharLit " ((((x 8 artı) oku) harf-yazı) 39 anahtar-alıntı) metin-bağ);
+  değilse, (tip 6 eşit) doğruysa, ("Function " ((x 8 artı) oku) metin-bağ);
+  değilse, (tip 7 eşit) doğruysa, ("SetLit [" (((x küme-sırala) küme-anahtarı) "]" metin-bağ) metin-bağ);
+  değilse, (tip 8 eşit) doğruysa, ("MapLit [" (((x tablo-baş) sözlük-anahtarı) "]" metin-bağ) metin-bağ);
+  değilse,
+    ((x 24 artı) oku) n dersek,
+    ((n 0 eşit) doğruysa, "Var "; değilse, "App ") ön dersek,
+    (ön ((x 16 artı) oku) metin-bağ) ad dersek,
+    (ad " [" metin-bağ) (((x 32 artı) n anahtar-alan) "]" metin-bağ) metin-bağ.
+
+(p tam-sayı) (sözlük-anahtarı tam-sayısı),
+  (p 0 eşit) doğruysa, "";
+  değilse,
+    (p girdi-önce) q dersek,
+    ((q 0 eşit) doğruysa, "("; değilse, (q sözlük-anahtarı) ", (" metin-bağ) ön dersek,
+    (((p oku) anahtar-metni) 34 anahtar-alıntı) k dersek,
+    (((p girdi-değer) anahtar-metni) 34 anahtar-alıntı) v dersek,
+    ((ön k metin-bağ) ", " metin-bağ) (v ")" metin-bağ) metin-bağ.
+
+(p tam-sayı) (a tam-sayı) (sıraya-sok tam-sayısı),
+  (p oku) q dersek,
+  ((q 0 eşit) doğruysa, 1; değilse, ((q oku) (a oku) metin-kıyas) 0 küçük) önce dersek,
+  önce doğruysa,
+    (((a 16 artı) q koy) d dersek, (p a koy));
+  değilse, (q 16 artı) a sıraya-sok.
+
+(p tam-sayı) (baş tam-sayı) (küme-sırala-iç tam-sayısı),
+  (p 0 eşit) doğruysa, (baş oku);
+  değilse,
+    (24 ayır) a dersek,
+    (a ((p oku) anahtar-metni) koy) d dersek,
+    ((a 8 artı) (p oku) koy) d dersek,
+    (baş a sıraya-sok) d dersek,
+    (p girdi-önce) baş küme-sırala-iç.
+
+(t tam-sayı) (küme-sırala tam-sayısı), (t tablo-baş) (8 ayır) küme-sırala-iç.
+
+(p tam-sayı) (küme-anahtarı tam-sayısı),
+  (p 0 eşit) doğruysa, "";
+  değilse, (p girdi-önce) q dersek,
+    ((q 0 eşit) doğruysa, ""; değilse, (q küme-anahtarı) ", " metin-bağ) ön dersek,
+    ön ((p oku) 34 anahtar-alıntı) metin-bağ.
+
+(p tam-sayı) (l tam-sayı) (kümeyi-listele tam-sayısı),
+  (p 0 eşit) doğruysa, l;
+  değilse, (p girdi-önce) ((p girdi-değer) l ekle) kümeyi-listele.
+
+(t tam-sayı) (tablo-liste tam-sayısı),
+  ((t oku) 7 eşit) doğruysa, ((t küme-sırala) boş-liste kümeyi-listele);
+  değilse, (t tablo-baş) boş-liste sözlüğü-listele.

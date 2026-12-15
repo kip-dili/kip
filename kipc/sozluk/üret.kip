@@ -1,0 +1,145 @@
+(* Yalnızca vendor/trmorph.fst değiştiğinde kullanılacak veri dönüştürücüsü.
+   Sözlüğün lisansı vendor/TRmorph-LICENSE dosyasındadır.
+   Depo kökünde yeniden üretmek ve doğrulamak için
+
+   kipc/kipc -o /tmp/sozluk-uret kipc/sozluk/üret.kip
+   gzip -cd vendor/trmorph.fst vendor/trmorph.fst | /tmp/sozluk-uret > /tmp/sozluk-yeni
+   cmp /tmp/sozluk-yeni lib/sozluk
+
+   Herhangi bir sözlük güncellemesinde ##sigma## sırasını, boş geçiş
+   çevrimlerini ve üç basamağın adres aralığını (94 üzeri 3) denetle.
+   Bu aracın çalıştırılması önyükleme ya da program derlemek için gerekmez. *)
+
+(* TRmorph sözlüğünün harflerle yazılan yüzey biçimleri.
+   vendor/trmorph.fst açılmış olarak iki kez okunur. İlk geçişte
+   durum dizini, ikincisinde bağlantılar yazılır. *)
+
+Bir geçiş ya bir tam-sayı bir tam-sayı bağlantısı olabilir.
+Bir kayıt ya bir tam-sayı bir tam-sayı bir tam-sayı satırı olabilir.
+
+(x dizge) (değer tam-sayısı),
+  (x'in tam-sayı-hali) yokluksa, -1;
+  a'nın varlığıysa, a.
+
+(x tam-sayı) (y tam-sayı) (artış tam-sayısı),
+  x'le y'nin toplamı.
+
+(x dizge) (y dizge) (bağ dizgesi),
+  x'le y'nin birleşimi.
+
+(x tam-sayı) (işaret dizgesi),
+  (x'in karakter-hali) yokluksa, "?";
+  a'nın varlığıysa, a'nın dizge-hali.
+
+(x tam-sayı) (rakam-yazısı dizgesi),
+  (((x'in 94'le kalanı) 33 artış) işaret).
+
+(x tam-sayı) (üçlü-yazım dizgesi),
+  (((x'in 8836'ya bölümü) rakam-yazısı) ((x'in 94'e bölümü) rakam-yazısı) bağ) (x rakam-yazısı) bağ.
+
+(* vendor/trmorph.fst içindeki ##sigma## bölümünün sırası.
+   0 boş geçiş, 58..83 A..Z, 123..148 a..z. Diğer harfler
+   ÁÂÇÎÖÛÜáâäçèéêíîñóôöûüþĞğĤİıōŞşʼ ve χಠ ile っ. *)
+(x tam-sayı) (harf-sırası tam-sayısı),
+  x 0'sa, 32;
+  251'se, 120;
+  değilse,
+    (x'in 58'den küçüklüğü) doğruysa, -1;
+    değilse,
+      (x'in 84'ten küçüklüğü) doğruysa, x -25 artış;
+      değilse,
+        (x'in 123'ten küçüklüğü) doğruysa, -1;
+        değilse,
+          (x'in 149'dan küçüklüğü) doğruysa, x -64 artış;
+          değilse,
+            (x'in 165'ten küçüklüğü) doğruysa, -1;
+            değilse,
+              x 197'yse, -1;
+              değilse,
+                (x'in 200'den küçüklüğü) doğruysa, x -80 artış;
+                değilse, -1.
+
+(x dizge listesi) (ilk tam-sayısı),
+  x boşsa, -1;
+  a'nın b'ye ekiyse, a değer.
+
+(x dizge listesi) (kuyruk dizge listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse, b.
+
+(* Her durumun ilk satırı durum numarası ve kabul biti de taşır.
+   Tek simgeli bağlantıda iki yüzün simgeleri aynıdır. *)
+(x dizge listesi) (çözüm kaydı),
+  (x kuyruğuna) y dersek,
+  (y kuyruğuna) z dersek,
+  (z kuyruğuna) t dersek,
+  t boşsa,
+    z boşsa, ((x ilk) harf-sırasına) k dersek, -1 k (y ilk) satırı;
+    değilse, ((y ilk) harf-sırasına) k dersek, -1 k (z ilk) satırı;
+  değilse,
+    (t kuyruk) boşsa, ((y ilk) harf-sırasına) k dersek, (t ilk) k (z ilk) satırı;
+    değilse, ((z ilk) harf-sırasına) k dersek, ((t kuyruk) ilk) k (t ilk) satırı.
+
+(k tam-sayı) (n tam-sayı) (x geçiş listesi) (sıralama geçiş listesi),
+  k -1'se, x;
+  değilse,
+    x boşsa, [(k n bağlantısı)];
+    a'nın b'ye ekiyse,
+      a h i bağlantısıysa,
+        (k'nın h'den küçüklüğü) doğruysa, (k n bağlantısının) x'e eki;
+        değilse, a'nın (k n b sıralamasına) eki.
+
+(x geçiş listesi) geçiş-yazmak,
+  x boşsa, dur;
+  a'nın b'ye ekiyse,
+    a k n bağlantısıysa,
+      ((k işaret) (n üçlü-yazım) bağını) yazıp,
+      b geçiş-yaz.
+
+(k tam-sayı) (n tam-sayı) (durum-başı tam-sayısı),
+  (n'in 46'dan küçüklüğü) doğruysa, (k 33 artış) n artış;
+  değilse, k 79 artış.
+
+(kip tam-sayı) (s tam-sayı) (b tam-sayı) (x geçiş listesi) satır-yazmak,
+  b -1'se, dur;
+  değilse,
+    kip 0'sa,
+      ((b'yle 47'nin çarpımı) (x'in uzunluğu) durum-başına) h dersek,
+      ((h işaret) (s üçlü-yazım) bağını) yaz;
+    değilse, x geçiş-yaz.
+
+(* Girdiyi parçalara bölerek özyineleme derinliğini sınırla. *)
+Bir kesim ya sonlanış ya da bir tam-sayı bir tam-sayı bir geçiş listesi devamı olabilir.
+
+(kip tam-sayı) (s tam-sayı) (b tam-sayı) (x geçiş listesi) (m tam-sayı) kesim-okumak,
+  m 0'sa, s b x devamı;
+  değilse,
+    satır için okuyup,
+    satır "-1 -1 -1 -1 -1"se, kip s b x satır-yazıp, sonlanış;
+    ""se, sonlanış;
+    değilse,
+      ((satırın kelimeleri) çözüm) bit k n satırıysa,
+        bit -1'se, kip s b (k n x sıralama) (m -1 artış) kesim-oku;
+        değilse,
+          kip s b x satır-yazıp,
+          boşa y dersek,
+          kip (s (x'in uzunluğu) artış) bit (k n y sıralama) (m -1 artış) kesim-oku.
+
+(kip tam-sayı) (s tam-sayı) (b tam-sayı) (x geçiş listesi) durum-okumak,
+  parça için kip s b x 1024 kesim-okuyup,
+  parça sonlanışsa, dur;
+  i k y devamıysa, kip i k y durum-oku.
+
+(kip tam-sayı) (n tam-sayı) başlık-okumak,
+  metin için okuyup,
+  metin "##states##"se,
+    boşa x dersek, kip n -1 x durum-oku;
+  "##props##"sa,
+    bilgi için okuyup,
+    (((bilginin kelimeleri) kuyruk) kuyruğuna) z dersek,
+    kip (z ilk) başlık-oku;
+  ""se, dur;
+  değilse, kip n başlık-oku.
+
+0 0 başlık-oku.
+1 0 başlık-oku.

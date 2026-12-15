@@ -1,0 +1,78 @@
+(* Bu dosya yerel derleyicinin giriş noktasıdır. *)
+01-temeli yükle.
+02-taramayı yükle.
+03-öbeği yükle.
+04-biçimi yükle.
+05-tanımı yükle.
+05-yeri yükle.
+06-denetimi yükle.
+06-üretimi yükle.
+07-örüntüyü yükle.
+08-bildirimi yükle.
+08-modülü yükle.
+08-sözlüğü yükle.
+08-çıktıyı yükle.
+09-kodlamayı yükle.
+10-yalını yükle.
+11-makineyi yükle.
+12-bağlamayı yükle.
+
+(* Derleyicinin kullandığı sistem arabirimi de yerel Kip ile yazılmıştır. *)
+(x dizge) (sürücü-bilgisi dizgesi), yerleşiktir.
+(x dizge listesi) dosya-üretmek, yerleşiktir.
+(x dizge) hata-bildirmek, yerleşiktir.
+
+(x dizge listesi) (yol dizge) (tanı-metni dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (a "!+" başlama) doğruysa, ["İlgili konum: ", yol, ":", (a 2 atım)]'nin metni;
+    değilse,
+      (a "!" başlama) doğruysa,
+        ([yol, ":", (a artık)]'nin metnine) ana dersek,
+        b boşsa, ana;
+        c'nin devam ekiyse,
+          (c "!+" başlama) doğruysa, [ana, "\nİlgili konum: ", yol, ":", (c 2 atım)]'nin metni;
+          değilse, ana;
+      değilse, b yol tanı-metni.
+
+(x dizge listesi) (yol dizge) (ilk-tanı dizgesi),
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    ((a'nın satırları) yol tanı-metnine) u dersek,
+    u ""se, b yol ilk-tanı;
+    değilse, u.
+
+(x dizge listesi) (kök dizge) dosyaları-okumak,
+  x boşsa, "";
+  a'nın b'ye ekiyse,
+    (kök a bağına) yol dersek,
+    içerik için yoldan okuyup,
+    içerik yokluksa, (yol " açılamadı." bağını) hata-bildirip, "";
+    değer varlığıysa,
+      gerisi için b kök dosyaları-okuyup,
+      [değer, "\n", gerisi]'nin metni.
+
+derleyici-çalıştırmak,
+  ("kök" sürücü-bilgisine) kök dersek,
+  ("yol" sürücü-bilgisine) yol dersek,
+  ("öz" sürücü-bilgisine) öz dersek,
+  ("kip" sürücü-bilgisine) kip dersek,
+  ("kitap" sürücü-bilgisine) seçenek dersek,
+  (kök "/lib/" bağına) kitap dersek,
+  (kök "/kipc/yerel/" bağına) dizin-adı dersek,
+  tablo için ["sozluk"] kitap dosyaları-okuyup,
+  kaynak için yoldan okuyup,
+  kaynak yokluksa, (yol " açılamadı." bağını) hata-bildir;
+  y'nin varlığıysa,
+    (y tablo sözlük-denetimine) u dersek,
+    u ""se,
+      temel için ["giriş.kip"] kitap dosyaları-okuyup,
+      (seçenek "yalın"sa, ""; değilse, temel) "" bağa giriş dersek,
+      yerel için ["değer.kip", "ilkel.kip", "küme.kip", "metin.kip", "sayı.kip", "sürücü.kip", "çağrı.kip"] dizin-adı dosyaları-okuyup,
+      çıkış için giriş y yol kip öz kitap yerel derleyip,
+      (çıkış yol ilk-tanıya) sorun dersek,
+      sorun ""se, çıkış dosya-üret;
+      değilse, sorun hata-bildir;
+    değilse, ((u'nun satırları) yol tanı-metni) hata-bildir.
+
+derleyici-çalıştır.

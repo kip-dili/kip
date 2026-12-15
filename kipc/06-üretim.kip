@@ -1,0 +1,226 @@
+(* Bir ifadenin türü, değer ağacı ve dış hâl eki. *)
+(x dizge) (y dal) (z dizge) (ürün dalı),
+  x (y veri) 0 [(z "" yaprak), y] ağacı.
+
+(x dal) (sonuç-kodu dalı),
+  (x dallar) ardıl.
+
+(x dal) (hal dizgesi),
+  (x imza) etiket.
+
+(x dizge) (a dal listesinin) (komut dalı),
+  x a işlem.
+
+(x dal) (sabit dalı),
+  (x verisine) y dersek,
+  ((x son-takım) durum-koduna) d dersek,
+  (x etiket) "sayı"ysa,
+    (y "." içerik) doğruysa, "ondalık-sayı" ("kesir-oku" [(y sabit-metin)]'nin komutu) d ürün;
+    değilse,
+      ((y'nin uzunluğunun) 17'den küçüklüğü) doğruysa, "tam-sayı" ("küçük-sayı" [("sayı" y yaprak)]'nin komutu) d ürün;
+      değilse, "tam-sayı" ("tam-oku" [(y sabit-metin)]'nin komutu) d ürün;
+  değilse,
+    (y alıntı-değerine) metin dersek,
+    (y ilk-harf) "'"sa, "karakter" ("karakter-yap" [((metin harf-sayı) sabit-rakam)]'nin komutu) d ürün;
+    değilse, "dizge" (metin sabit-metin) d ürün.
+
+(x dal listesi) (değerler dalı),
+  x boşsa, "boş-liste" değişken-ad;
+  a'nın b'ye ekiyse, "ekle" [(a sonuç-kodu), (b değerler)]'nin komutu.
+
+(x dizge) (hal-numarası tam-sayısı),
+  x ""se, 0;
+  "gen"se, 1;
+  "bel"se, 2;
+  "yön"se, 3;
+  "ile"yse, 4;
+  "yer"se, 5;
+  "ayr"sa, 6;
+  değilse, 7.
+
+(x dal listesi) (girdi-çiftleri dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (((a hal) hal-numarası) sabit-rakama) h dersek,
+    (a sonuç-koduna) değer dersek,
+    (b girdi-çiftlerine) kalan dersek,
+    değerin (h'nin kalana ekine) eki.
+
+(x dal listesi) (argümanlar dalı),
+  "deste" "" (x girdi-çiftleri) düğüm.
+
+(x dal) (z dal listesi) (işlev-çağrısı dalı),
+  "uygula" [x, ((z adet) sabit-rakam), (z argümanlar)]'nin komutu.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (öğeler dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a dallarına) z dersek,
+    (z y t ifadeye) değer dersek,
+    değerin (b y t öğelerine) eki.
+
+(x dal) (y dal listesi) (t dizgeden dala sözlük) (tekil dalı),
+  (x etiket) "("sa,
+    (x dallarına) z dersek, z y t ifade;
+  "["se,
+    ((x dallar) "," ayırımına) z dersek,
+    (z y t öğelerine) liste dersek,
+    ("liste:" ((liste ön) etiket) bağ) (liste değerler) ((x veri) durum-kodu) ürün;
+  "ad"sa, boşa z dersek, x z y t x çağrı;
+  değilse, x sabit.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (girdi-dizisi dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (a y t tekiline) değer dersek,
+    değerin (b y t girdi-dizisine) eki.
+
+(x dizge) (z dal listesi) (y dal listesi) (t dizgeden dala sözlük) (hedef dalı),
+  (x y t çekimine) ad dersek,
+  z boşsa,
+    ((ad imza) girinti) 4'se, ad;
+    değilse,
+      (x y t ek-denemesine) ikinci dersek,
+      ((ikinci imza) girinti) 4'se, ikinci;
+      değilse, ad;
+  değilse, ad.
+
+(x dal) (z dal listesi) (y dal listesi) (t dizgeden dala sözlük) (yer dal) (çağrı dalı),
+  (x verisine) ad dersek,
+  (ad z y t hedefine) sözcük dersek,
+  (sözcük verisine) kök dersek,
+  (sözcük imzasına) belge dersek,
+  (sözcük etiketine) d dersek,
+  (belge z uyuşmaya) u dersek,
+  u ""se,
+    kök ""se, x bilinmeyen;
+    değilse,
+      (belge girinti) 4'se,
+        ((kök değişken) değişken-adına) kod-dalı dersek,
+        z boşsa, (belge etiket) kod-dalı d ürün;
+        değilse, "" (kod-dalı z işlev-çağrısı) d ürün;
+      değilse,
+        ("çağır" [(kök sabit-metin), ((z adet) sabit-rakam), (z argümanlar),
+                  ((x adres) sabit-metin), (ad sabit-metin), ((yer ilk-adres) sabit-metin)]'nin komutuna) çağrı-dalı dersek,
+        (belge etiket) çağrı-dalı d ürün;
+  değilse,
+    u "yapı"ysa, "geçersiz" ((x uygunsuz) sonuç-kodu) "" ürün;
+    değilse,
+      kök "yaz"sa, x uygunsuz;
+      "fark"sa, x uygunsuz;
+      "toplam"sa, "geçersiz" ((x uygunsuz) sonuç-kodu) "" ürün;
+      değilse, x u tip-iletisi.
+
+(x dal) (a dal listesi) (yazı-değeri dalı),
+  (a adedi) 1'se, x;
+  değilse,
+    ((a son-veri) durum-kodu) "bel"se, (x etiket) (x sonuç-kodu) "bel" ürün;
+    değilse, x.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (uygulama dalı),
+  (x son-dalına) son dersek,
+  (x başlangıcına) baş dersek,
+  baş boşsa, son y t tekil;
+  değilse,
+    (son etiket) "("sa,
+      (son y t tekiline) değer dersek,
+      (baş y t girdi-dizisine) z dersek,
+      "" ((değer sonuç-kodu) z işlev-çağrısı) (değer hal) ürün;
+    değilse,
+      (((son veri) yüklem) eylem-adına) ad dersek,
+      ad "yaz"sa,
+        ((baş ön) son-takım) "ye"yse, (baş y t girdi-dizisine) z dersek, son z y t (baş ön) çağrı;
+        değilse,
+          (baş y t ifadeye) ham dersek,
+          (ham baş yazı-değerine) değer dersek,
+          ("" "" 0 [değer] ağacına) tek dersek,
+          (tek dallarına) z dersek, son z y t (baş ön) çağrı;
+      değilse,
+        (ad y t çekimine) sözcük dersek,
+        ((sözcük imza) etiket) "iş"se,
+          (baş y t girdi-dizisine) girdilerim dersek,
+          ((sözcük imza) girdilerim işlev-denetimine) u dersek,
+          u ""se, son girdilerim y t (baş ön) çağrı;
+          değilse, (baş ardıl) u tip-iletisi;
+        değilse,
+          (((sözcük imza) dallar) adedine) n dersek,
+          ((baş adedinin) n'den büyüklüğü) doğruysa,
+            ((baş son-dal) etiket) "ad"sa,
+              ((baş son-veri) y t çekimine) önceki dersek,
+              ((önceki imza) girinti) 4'se,
+                (baş y t girdi-dizisine) z dersek, son z y t (baş ön) çağrı;
+              değilse,
+                (((önceki imza) dallar) adet) 0'ysa,
+                  (baş y t girdi-dizisine) z dersek, son z y t (baş ön) çağrı;
+                değilse,
+                  (baş y t ifadeye) değer dersek,
+                  ("" "" 0 [değer] ağacına) tek dersek,
+                  (tek dallarına) z dersek, son z y t (baş ön) çağrı;
+            değilse, (baş y t girdi-dizisine) z dersek, son z y t (baş ön) çağrı;
+          değilse, (baş y t girdi-dizisine) z dersek, son z y t (baş ön) çağrı.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (türlü dalı),
+  ((x ardıl) veri) "olarak"sa,
+    (x 2 atlamaya) z dersek,
+    (z y t ifadeye) a dersek,
+    (x baş-verisine) beklenen dersek,
+    (a etiketine) bulunan dersek,
+    bulunan ""se, a;
+    değilse,
+      (bulunan beklenen aynı) doğruysa, a;
+      değilse,
+        (x önüne) yer dersek,
+        yer (["Tip ataması uyuşmuyor: beklenen tip ", beklenen, ", bulunan tip ", bulunan, "\n!+", ((yer yer-bilgisi) veri)]'nin metni) tip-iletisi;
+  değilse, x y t uygulama.
+
+(x dizge) (a dal) (b dal) (birleştir dalı),
+  (x ""se, ""; değilse, x değişken) "" bağa ad dersek,
+  (b etiket) (ad (a sonuç-kodu) (b sonuç-kodu) atama) (b hal) ürün.
+
+(x dizge) (a dal listesi) (b dal listesi) (y dal listesi) (t dizgeden dala sözlük) (bağlama dalı),
+  (a y t ifadeye) değer dersek,
+  ((değer etiket) x 4 [] ağacına) yeni dersek,
+  (yeninin y'ye ekine) z dersek,
+  (b z t ifadeye) sonuç dersek,
+  x değer sonuç birleştir.
+
+(* Örüntü ve ifadelerdeki açık tür adlarının hâli değişkene aittir. *)
+(x dal listesi) (açık-tip dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    (b baş-verisine) ad dersek,
+    (ad "öğe" başlama) doğruysa,
+      ad "öğe"yse,
+        (((b ardıl) veri) "liste" başlama) doğruysa,
+          ((b ardıl) veri) durum-koduna durum dersek,
+          (a durum ekli-adın) ((b 2 atlama) açık-tipine) eki;
+        değilse, a'nın (b açık-tipine) eki;
+      değilse,
+        (ad ["öğenin","öğeyle","öğeyi","öğeye"]'nin üyelik-denetimi) doğruysa,
+          (a (ad durum-kodu) ekli-adın) ((b kuyruk) açık-tipine) eki;
+        değilse, a'nın (b açık-tipine) eki;
+    değilse, a'nın (b açık-tipine) eki.
+
+(x dal) (d dizge) (ekli-ad dalı),
+  ((d "gen"se, "'in"; "ile"yse, "'le"; "yön"se, "'e"; değilse, "'i") "" bağa) ek dersek,
+  "ad" ((x veri) ek bağ) (x girinti) [] ağacı.
+
+(x dal listesi) (y dal listesi) (t dizgeden dala sözlük) (ifade dalı),
+  (x "," önceye) a dersek,
+  (x "," sonraya) b dersek,
+  b boşsa, (x açık-tipine) yalın dersek, yalın y t türlü;
+  değilse,
+    (a son-verisine) son dersek,
+    son "dersek"se,
+      (a başlangıcına) parça dersek,
+      (parça başlangıcına) z dersek,
+      (z y t ifadeye) değer dersek,
+      (değer hal) "bel"se, (z ön) "bağlama için -e hali ve bir devam ifadesi bekleniyor." tip-iletisi;
+      değilse, (parça son-veri) z b y t bağlama;
+    değilse,
+      ((a ardıl) veri) "için"se,
+        (a 2 atlamaya) z dersek,
+        (a baş-veri) z b y t bağlama;
+      değilse,
+        (son bağ-eylem) doğruysa, "" a b y t bağlama;
+        değilse, x y t eşleşme.

@@ -1,0 +1,44 @@
+(* Çalışma zamanı için yalın Kip. Her sözcük bir makine sözcüğüdür.
+   Birleştirme, bağlama ve dallanma olağan Kip ile aynı ağaçları üretir. *)
+(x dal) (a dal) (b dal) (seçim dalı),
+  "koşul" "" 0 [x, a, b] ağacı.
+
+(x dizge) (a dal) (b dal) (atama dalı),
+  "bağ" x 0 [a, b] ağacı.
+
+(x dal) (yalın-tek dalı),
+  (x etiket) "("sa, (x dallar) yalın-ifade;
+  "alıntı"ysa, ((x veri) alıntı-değeri) sabit-metin;
+  "sayı"ysa, "sayı" (x veri) yaprak;
+  değilse, (x veri) değişken-ad.
+
+(x dal listesi) (yalın-dallar dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse, (a yalın-tekine) ilk dersek, (b yalın-dallara) kalan dersek, ilkin kalana eki.
+
+(x dal listesi) (yalın-ifade dalı),
+  (x "," önceye) baş dersek,
+  (x "," sonraya) kalan dersek,
+  kalan boşsa,
+    (baş kuyruk) boşsa, (baş ön) yalın-tek;
+    değilse, (baş son-veri) ((baş başlangıç) yalın-dallar) işlem;
+  değilse,
+    (baş başlangıcına) a dersek,
+    (baş son-veri) "dersek"se,
+      (a son-veri) ((a başlangıç) yalın-ifade) (kalan yalın-ifade) atama;
+    "doğruysa"ysa, (a yalın-ifade) ((kalan ";" önce) yalın-ifade) (((kalan ";" sonra) "," sonra) yalın-ifade) seçim;
+    değilse, "hata" ((["\n!1:1: Geçersiz yalın ifade: ", (baş son-veri), "\n"]'nin metni) "" bağ) yaprak.
+
+(x dal listesi) (yalın-iş dalı),
+  (x "," önceye) baş dersek,
+  (x "," sonraya) kalan dersek,
+  (((baş son-dal) dallar) baş-verisine) ad dersek,
+  "iş" ad 0 [(kalan yalın-ifade), ("" "" (baş başlangıç) düğüm)] ağacı.
+
+(x dal listesi) (yalın-işler dal listesi),
+  x boşsa, boş;
+  a'nın b'ye ekiyse,
+    ((a dallar) yalın-işinin) (b yalın-işlerine) eki.
+
+(x dizge) (yalın-program dal listesi),
+  ((x öbekler) "." ayırım) yalın-işler.
